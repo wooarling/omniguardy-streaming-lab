@@ -4,9 +4,35 @@ spring:
 
 server:
   port: 8080
+  tomcat:
+    threads:
+      max: 32
+      min-spare: 4
+    max-connections: 64
+    accept-count: 32
+    connection-timeout: 5s
+    max-swallow-size: 2MB
 
 management:
   endpoints:
     web:
       exposure:
         include: health, info, metrics, prometheus
+lab:
+  strategy: sync
+  capture:
+    target-fps: 30
+    capture-duration: 7s
+    max-frames: 1000
+    max-jpeg-bytes: 2097152
+    max-jpeg-pixels: 2073600
+  vision:
+    base-url: http://127.0.0.1:8090
+    connect-timeout: 1s
+    request-timeout: 2s
+    max-concurrent: 16
+  sessions:
+    max-sessions: 32
+    terminal-retention: 10m
+    idle-retention: 15m
+    cleanup-interval: 30s

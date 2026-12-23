@@ -33,3 +33,29 @@ dependencies {
 tasks.named('test') {
     useJUnitPlatform()
 }
+sourceSets {
+    virtualCamera {
+        java.srcDirs = ['experiments/virtual-camera/src/main/java', 'experiments/common/src/main/java']
+    }
+    mockVision {
+        java.srcDirs = ['experiments/mock-vision/src/main/java', 'experiments/common/src/main/java']
+    }
+}
+
+dependencies {
+    testImplementation sourceSets.virtualCamera.output
+    testImplementation sourceSets.mockVision.output
+}
+
+[
+    [task: 'virtualCameraJar', source: sourceSets.virtualCamera, main: 'VirtualCamera'],
+    [task: 'mockVisionJar', source: sourceSets.mockVision, main: 'MockVisionServer']
+].each { tool ->
+    tasks.register(tool.task, Jar) {
+        archiveClassifier = tool.task == 'virtualCameraJar' ? 'virtual-camera' : 'mock-vision'
+        from tool.source.output
+        manifest {
+            attributes 'Main-Class': "com.omniguardy.streaminglab.experiment.${tool.main}"
+        }
+    }
+}
