@@ -1,0 +1,46 @@
+services:
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    ports:
+      - "127.0.0.1:${LAB_PROMETHEUS_PORT:-9090}:9090"
+    cpus: "${LAB_PROMETHEUS_CPUS:-0.50}"
+    mem_limit: "${LAB_PROMETHEUS_MEMORY:-384m}"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${LAB_PROMETHEUS_RETENTION:-3d}
+      - --storage.tsdb.retention.size=${LAB_PROMETHEUS_RETENTION_SIZE:-512MB}
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "2"
+
+  grafana:
+    image: grafana/grafana:12.0.2
+    ports:
+      - "127.0.0.1:${LAB_GRAFANA_PORT:-3000}:3000"
+    cpus: "${LAB_GRAFANA_CPUS:-0.50}"
+    mem_limit: "${LAB_GRAFANA_MEMORY:-384m}"
+    environment:
+      GF_SECURITY_ADMIN_USER: "${LAB_GRAFANA_USER:-admin}"
+      GF_SECURITY_ADMIN_PASSWORD: "${LAB_GRAFANA_PASSWORD:-admin}"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "2"
+
+volumes:
+  prometheus-data:
+  grafana-data:

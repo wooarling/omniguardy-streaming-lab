@@ -74,12 +74,14 @@ public class VisionClient implements AutoCloseable {
                         : Duration.ofNanos(Math.min(remaining, settings.requestTimeout().toNanos())));
                 long requestStarted = System.nanoTime();
                 boolean retryable;
+                boolean success = false;
                 try {
                     HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
                     response.body().close();
                     int code = response.statusCode();
                     if (code == 204 && response.headers().firstValue("X-Processed-Sha256")
                             .filter(frame.sha256()::equals).isPresent()) {
+                        success = true;
                         return VisionResult.success(System.nanoTime() - started);
                     }
                     status = HttpStatus.BAD_GATEWAY;
@@ -97,6 +99,9 @@ public class VisionClient implements AutoCloseable {
                     uncertain = true;
                     retryable = true;
                 } finally {
+                    if (!success) {
+                        registry.counter("lab.vision.http.failure").increment();
+                    }
                     elapsed.record(System.nanoTime() - requestStarted, TimeUnit.NANOSECONDS);
                 }
                 long wait = settings.retryInterval().toNanos();

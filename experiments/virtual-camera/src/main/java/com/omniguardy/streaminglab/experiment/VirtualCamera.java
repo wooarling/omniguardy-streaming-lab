@@ -5,6 +5,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -23,14 +24,17 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.Locale;
 import java.util.concurrent.TimeoutException;
 
 public final class VirtualCamera {
 
+    private enum Probe { NONE, DUPLICATE, REORDER, MISSING, CONFLICT }
+
     private record Settings(URI server, int fps, int durationMs, int sessions, int startIntervalMs,
                             int timeoutMs, int senders, int buffer, int width, int height,
                             float quality, long seed, int samples, Path csvDir,
-                            int retries, int retryIntervalMs, int retryTimeoutMs, List<UUID> sessionIds) {
+                            int retries, int retryIntervalMs, int retryTimeoutMs, List<UUID> sessionIds, Probe probe) {
         static Settings parse(String[] args) {
             Options options = new Options(args);
             String csv = options.take("csv-dir", "");
@@ -46,8 +50,12 @@ public final class VirtualCamera {
                     options.integer("quality", 80, 1, 100) / 100f, options.longValue("seed", 42),
                     options.integer("samples", 8, 1, 32), csv.isEmpty() ? null : Path.of(csv),
                     options.integer("retries", 0, 0, 10), options.integer("retry-interval-ms", 100, 1, 120_000),
-                    options.integer("retry-timeout-ms", 10_000, 1, 300_000), sessionIds);
+                    options.integer("retry-timeout-ms", 10_000, 1, 300_000), sessionIds,
+                    Probe.valueOf(options.take("probe", "none").toUpperCase(Locale.ROOT)));
             options.assertConsumed();
+            if (settings.probe != Probe.NONE && (settings.sessions != 1 || settings.senders != 1 || settings.target() < 2)) {
+                throw new IllegalArgumentException("A frame probe requires one session, one sender and at least two frames");
+            }
             if (!sessionIds.isEmpty() && (sessionIds.size() != settings.sessions
                     || sessionIds.stream().distinct().count() != sessionIds.size())) {
                 throw new IllegalArgumentException("Supply one distinct session UUID per camera");
@@ -71,6 +79,10 @@ public final class VirtualCamera {
         final Instant generatedAt;
         final long queuedAt;
         final long intervalDeviationNs;
+        final JpegDataset.Sample sample;
+        final long captureElapsedNs;
+        int probeStatus;
+        String probeSha256 = "";
         long queueWaitNs = -1;
         long requestElapsedNs = -1;
         int status;
@@ -78,11 +90,13 @@ public final class VirtualCamera {
         int queueDepth;
         String outcome = "BUFFER_DROPPED";
 
-        FrameSample(int sequence, Instant generatedAt, long queuedAt, long intervalDeviationNs) {
+        FrameSample(int sequence, Instant generatedAt, long queuedAt, long intervalDeviationNs, JpegDataset.Sample sample, long captureElapsedNs) {
             this.sequence = sequence;
             this.generatedAt = generatedAt;
             this.queuedAt = queuedAt;
             this.intervalDeviationNs = intervalDeviationNs;
+            this.sample = sample;
+            this.captureElapsedNs = captureElapsedNs;
         }
     }
 
@@ -111,7 +125,28 @@ public final class VirtualCamera {
         if (settings.csvDir != null) {
             Files.createDirectories(settings.csvDir);
         }
-        new VirtualCamera(settings).run();
+        var camera = new VirtualCamera(settings);
+        if (settings.csvDir != null) {
+            camera.writeDatasetManifest();
+        }
+        camera.run();
+    }
+
+    private void writeDatasetManifest() throws IOException {
+        Path file = settings.csvDir.resolve("dataset.csv");
+        var manifest = new StringBuilder("index,sha256,jpeg_bytes\n");
+        for (int i = 0; i < dataset.size(); i++) {
+            JpegDataset.Sample sample = dataset.get(i);
+            manifest.append("%d,%s,%d%n".formatted(i, sample.sha256(), sample.jpeg().length));
+        }
+        String content = manifest.toString();
+        try {
+            Files.writeString(file, content, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        } catch (FileAlreadyExistsException ex) {
+            if (!Files.readString(file).equals(content)) {
+                throw new IOException("Choose a separate CSV directory for a different JPEG dataset", ex);
+            }
+        }
     }
 
     private void run() throws InterruptedException, ExecutionException {
@@ -184,6 +219,7 @@ public final class VirtualCamera {
         final Phaser pending = new Phaser(1);
         final CompletableFuture<Instant> completed = new CompletableFuture<>();
         int queueHighWater;
+        long captureDurationNs;
         long started;
         Instant startedAt;
 
@@ -203,6 +239,7 @@ public final class VirtualCamera {
                 long now = System.nanoTime();
                 long elapsed = now - started;
                 if (elapsed >= TimeUnit.MILLISECONDS.toNanos(settings.durationMs) || slot >= settings.target()) {
+                    captureDurationNs = elapsed;
                     completed.complete(Instant.now());
                     return;
                 }
@@ -210,14 +247,19 @@ public final class VirtualCamera {
                 int currentSlot = Math.max(slot, (int) (elapsed * settings.fps / 1_000_000_000L));
                 int sequence = frames.size() + 1;
                 long deviation = frames.isEmpty() ? -1 : now - frames.getLast().queuedAt - offset(1);
-                var frame = new FrameSample(sequence, Instant.now(), now, deviation);
-                frames.add(frame);
                 JpegDataset.Sample sample = dataset.get((index + sequence - 1) % dataset.size());
-                pending.register();
-                try {
-                    sendPool.execute(() -> upload(frame, sample));
-                } catch (RejectedExecutionException ex) {
-                    pending.arriveAndDeregister();
+                var frame = new FrameSample(sequence, Instant.now(), now, deviation, sample, elapsed);
+                frames.add(frame);
+                // 역순 검증에서는 첫 프레임을 두 번째 프레임 뒤에 같은 송신 풀로 보낸다.
+                if (sequence == 1 && settings.probe == Probe.MISSING) {
+                    frame.outcome = "PROBE_OMITTED";
+                } else if (sequence == 1 && settings.probe == Probe.REORDER) {
+                    frame.outcome = "PROBE_WAITING";
+                } else {
+                    submit(frame);
+                    if (sequence == 2 && settings.probe == Probe.REORDER) {
+                        submit(frames.getFirst());
+                    }
                 }
                 frame.queueDepth = sendPool.getQueue().size();
                 queueHighWater = Math.max(queueHighWater, frame.queueDepth);
@@ -229,6 +271,24 @@ public final class VirtualCamera {
             } catch (RuntimeException ex) {
                 completed.completeExceptionally(ex);
             }
+        }
+
+        private void submit(FrameSample frame) {
+            pending.register();
+            frame.outcome = "BUFFER_DROPPED";
+            try {
+                sendPool.execute(() -> upload(frame, frame.sample));
+            } catch (RejectedExecutionException ex) {
+                pending.arriveAndDeregister();
+            }
+        }
+
+        private HttpRequest jpegRequest(FrameSample frame, JpegDataset.Sample sample) {
+            return request(path + "/frames/" + frame.sequence)
+                    .header("Content-Type", "image/jpeg")
+                    .header("X-Frame-Generated-At", frame.generatedAt.toString())
+                    .header("X-Frame-Sha256", sample.sha256())
+                    .PUT(HttpRequest.BodyPublishers.ofByteArray(sample.jpeg())).build();
         }
 
         long offset(int slot) {
@@ -249,11 +309,7 @@ public final class VirtualCamera {
                     }
                     frame.attempts++;
                     try {
-                        var response = send(request(path + "/frames/" + frame.sequence)
-                                .header("Content-Type", "image/jpeg")
-                                .header("X-Frame-Generated-At", frame.generatedAt.toString())
-                                .header("X-Frame-Sha256", sample.sha256())
-                                .PUT(HttpRequest.BodyPublishers.ofByteArray(sample.jpeg())).build(),
+                        var response = send(jpegRequest(frame, sample),
                                 Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(settings.timeoutMs)));
                         frame.status = response.statusCode();
                         String state = response.headers().firstValue("X-Frame-State").orElse("");
@@ -271,13 +327,25 @@ public final class VirtualCamera {
                     }
                     TimeUnit.NANOSECONDS.sleep(pause);
                 }
+                frame.requestElapsedNs = System.nanoTime() - startedSending;
+                if (frame.sequence == 1 && (settings.probe == Probe.DUPLICATE || settings.probe == Probe.CONFLICT)
+                        && (frame.outcome.equals("SUCCEEDED") || frame.outcome.equals("ACCEPTED"))) {
+                    JpegDataset.Sample probe = settings.probe == Probe.DUPLICATE ? sample
+                            : JpegDataset.create(settings.width, settings.height, settings.quality, settings.seed + 1, 1).getFirst();
+                    frame.probeSha256 = probe.sha256();
+                    frame.probeStatus = send(jpegRequest(frame, probe)).statusCode();
+                }
             } catch (InterruptedException ex) {
                 frame.outcome = "INTERRUPTED";
                 Thread.currentThread().interrupt();
+            } catch (IOException | ExecutionException | TimeoutException ex) {
+                frame.probeStatus = -1;
             } catch (RuntimeException ex) {
                 frame.outcome = "TRANSPORT_ERROR";
             } finally {
-                frame.requestElapsedNs = System.nanoTime() - startedSending;
+                if (frame.requestElapsedNs < 0) {
+                    frame.requestElapsedNs = System.nanoTime() - startedSending;
+                }
                 pending.arriveAndDeregister();
             }
         }
@@ -291,19 +359,22 @@ public final class VirtualCamera {
             double avgWait = frames.stream().mapToLong(frame -> frame.queueWaitNs).filter(n -> n >= 0).average().orElse(-1);
             long maxDeviation = frames.stream().skip(1).mapToLong(frame -> Math.abs(frame.intervalDeviationNs)).max().orElse(-1);
             System.out.printf("camera=%d session=%s target=%d generated=%d unsampled=%d attempted=%d succeeded=%d "
-                            + "acceptedPending=%d failed=%d retries=%d bufferDropped=%d intervalMaxAbsDeviationNs=%d queueMaxWaitNs=%d "
+                            + "acceptedPending=%d failed=%d retries=%d bufferDropped=%d captureDurationNs=%d intervalMaxAbsDeviationNs=%d queueMaxWaitNs=%d "
                             + "queueAvgWaitNs=%.0f queueDepthSampleMax=%d%n",
                     index, path, settings.target(), frames.size(), settings.target() - frames.size(), attempted,
-                    succeeded, accepted, attempted - succeeded - accepted, retries, frames.size() - attempted, maxDeviation, maxWait, avgWait,
+                    succeeded, accepted, attempted - succeeded - accepted, retries, frames.stream().filter(frame -> frame.outcome.equals("BUFFER_DROPPED")).count(),
+                    captureDurationNs, maxDeviation, maxWait, avgWait,
                     queueHighWater);
             if (settings.csvDir != null) {
                 Path file = settings.csvDir.resolve(path.substring(path.lastIndexOf('/') + 1) + ".csv");
                 try (var writer = Files.newBufferedWriter(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-                    writer.write("sequence,generated_at,interval_deviation_ns,queue_depth_sample,queue_wait_ns,request_ns,http_status,attempts,outcome\n");
+                    writer.write("sequence,generated_at,interval_deviation_ns,queue_depth_sample,queue_wait_ns,request_ns,http_status,attempts,outcome,sha256,jpeg_bytes,capture_offset_ns,camera_ack_ns,capture_duration_ns,probe_status,probe_sha256\n");
                     for (FrameSample frame : frames) {
-                        writer.write("%d,%s,%d,%d,%d,%d,%d,%d,%s%n".formatted(frame.sequence, frame.generatedAt,
+                        writer.write("%d,%s,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d,%d,%s%n".formatted(frame.sequence, frame.generatedAt,
                                 frame.intervalDeviationNs, frame.queueDepth, frame.queueWaitNs, frame.requestElapsedNs,
-                                frame.status, frame.attempts, frame.outcome));
+                                frame.status, frame.attempts, frame.outcome, frame.sample.sha256(), frame.sample.jpeg().length,
+                                frame.captureElapsedNs, frame.queueWaitNs < 0 ? -1 : frame.queueWaitNs + frame.requestElapsedNs,
+                                captureDurationNs, frame.probeStatus, frame.probeSha256));
                     }
                 }
             }

@@ -34,3 +34,9 @@ out/
 .DS_Store
 Thumbs.db
 Desktop.ini
+# Experiment runtime artifacts. Keep curated summaries outside generated run directories.
+/results/runs/
+/results/batches/
+*.jfr
+*.pid
+__pycache__/

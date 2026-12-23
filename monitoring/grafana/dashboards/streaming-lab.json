@@ -1,0 +1,1048 @@
+{
+  "uid": "streaming-lab",
+  "title": "OmniGuardy Streaming Lab",
+  "tags": [
+    "streaming"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "Overview",
+      "id": 1,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "table",
+      "title": "처리 전략",
+      "id": 2,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 24,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "lab_strategy_info{job=\"streaming-server\"}",
+          "legendFormat": "{{strategy}}",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "활성 세션",
+      "description": "서버에 접수된 미종료 세션.",
+      "id": 3,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "lab_session_active",
+          "legendFormat": "활성",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "프레임 분석 처리량",
+      "description": "Vision 처리 결과 확정 건수/초.",
+      "id": 4,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 5,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome)(rate(lab_frame_analysis_total[$__rate_interval]))",
+          "legendFormat": "{{outcome}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "HTTP 실패율과 세션 완료율",
+      "description": "HTTP 실패는 전체 응답의 4xx/5xx 비중. 완료율은 최종화 세션 중 정상 완료 비중.",
+      "id": 5,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 5,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(http_server_requests_seconds_count{status=~\"[45]..\"}[$__rate_interval])) / sum(rate(http_server_requests_seconds_count[$__rate_interval]))",
+          "legendFormat": "HTTP 실패율",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(lab_session_terminal_total{outcome=\"complete\"}[$__rate_interval])) / sum(rate(lab_session_terminal_total[$__rate_interval]))",
+          "legendFormat": "세션 완료율",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Queue & Worker",
+      "id": 6,
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Queue 프레임",
+      "description": "순간 적체량과 JVM 시작 이후 최고 적체.",
+      "id": 7,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 6,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "lab_queue_frames",
+          "legendFormat": "현재",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "lab_queue_frames_high_water",
+          "legendFormat": "최고",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "메모리 Queue JPEG",
+      "description": "현재 및 최고 JPEG 바이트.",
+      "id": 8,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 13,
+        "w": 6,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "lab_queue_jpeg_bytes",
+          "legendFormat": "현재",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "lab_queue_jpeg_bytes_high_water",
+          "legendFormat": "최고",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Queue 대기 P95",
+      "description": "Histogram 버킷 보간 P95 근사치. 최종 통계는 원본 CSV를 사용합니다.",
+      "id": 9,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 13,
+        "w": 6,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(lab_frame_queue_wait_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "P95",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Worker와 Vision In-flight",
+      "description": "Worker 할당 수와 활성 Vision 슬롯.",
+      "id": 10,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 13,
+        "w": 6,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "lab_worker_active",
+          "legendFormat": "Worker",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "lab_vision_in_flight",
+          "legendFormat": "Vision",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "JVM & Resource",
+      "id": 11,
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "JVM Heap",
+      "description": "Heap 풀 합계. 정의되지 않은 max 풀은 제외.",
+      "id": 12,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 6,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(jvm_memory_used_bytes{area=\"heap\"})",
+          "legendFormat": "Used",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(jvm_memory_committed_bytes{area=\"heap\"})",
+          "legendFormat": "Committed",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "sum(jvm_memory_max_bytes{area=\"heap\"} >= 0)",
+          "legendFormat": "Max",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "GC 횟수와 Pause",
+      "description": "1분간 GC 이벤트 수와 pause 누적 초.",
+      "id": 13,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 21,
+        "w": 6,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Pause 초"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(jvm_gc_pause_seconds_count[1m]))",
+          "legendFormat": "GC 횟수",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(increase(jvm_gc_pause_seconds_sum[1m]))",
+          "legendFormat": "Pause 초",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "CPU 및 스레드",
+      "description": "프로세스 CPU %와 라이브 스레드 수.",
+      "id": 14,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 21,
+        "w": 6,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU %"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * process_cpu_usage",
+          "legendFormat": "CPU %",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "jvm_threads_live_threads",
+          "legendFormat": "스레드",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "스풀 사용량",
+      "description": "예약된 파일 수와 JPEG 바이트. 파일 수는 우측 축.",
+      "id": 15,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 21,
+        "w": 6,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "파일 수"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "lab_spool_files",
+          "legendFormat": "파일 수",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "lab_spool_bytes",
+          "legendFormat": "JPEG 바이트",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Latency & Session",
+      "id": 16,
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "ACK와 Vision 완료 P95",
+      "description": "Histogram 버킷 보간 P95 근사치. 최종 통계는 원본 CSV를 사용합니다. ACK는 프레임 요청 핸들러 경과 시간입니다.",
+      "id": 17,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(lab_streaming_frame_request_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "ACK 핸들러",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(http_server_requests_seconds_bucket{uri=\"/api/sessions/{id}/frames/{sequence}\"}[$__rate_interval])))",
+          "legendFormat": "HTTP 응답",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(lab_vision_analysis_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "Vision 분석",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "D",
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(lab_vision_request_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "Vision HTTP 시도",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "분류별 프레임 지연",
+      "description": "Histogram 버킷 보간 P95 근사치. 최종 통계는 원본 CSV를 사용합니다. 서버 프레임 접수부터 결과 확정까지.",
+      "id": 18,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 29,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (group, outcome)(rate(lab_frame_end_to_end_seconds_sum[$__rate_interval])) / sum by (group, outcome)(rate(lab_frame_end_to_end_seconds_count[$__rate_interval]))",
+          "legendFormat": "평균 {{group}} {{outcome}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, group, outcome)(rate(lab_frame_end_to_end_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "P95 {{group}} {{outcome}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "세션 완료 및 촬영 보고 이후 분석 지연",
+      "description": "Histogram 버킷 보간 P95 근사치. 최종 통계는 원본 CSV를 사용합니다.",
+      "id": 19,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 29,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, group, outcome)(rate(lab_session_duration_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "세션 {{group}} {{outcome}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, group, outcome)(rate(lab_session_capture_to_analysis_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "촬영 이후 {{group}} {{outcome}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Backpressure & Correctness",
+      "id": 20,
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "포화·Blocking·Drop·Spool",
+      "description": "실행 JVM 누적 Queue 사건과 Blocking 시간.",
+      "id": 21,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 37,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Blocking 누적 초"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "lab_queue_events_total{outcome=~\"saturated|block_wait|queue_block_timeout|queue_dropped|spooled|spool_.*\"}",
+          "legendFormat": "{{outcome}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "lab_queue_block_wait_seconds_sum",
+          "legendFormat": "Blocking 누적 초",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "거부·재시도·중복·실패",
+      "description": "JVM 시작 이후 누적 요청 및 오류.",
+      "id": 22,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 37,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "lab_session_rejected_total",
+          "legendFormat": "세션 {{reason}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "lab_vision_retries_total",
+          "legendFormat": "Vision 재시도",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "lab_vision_http_failure_total",
+          "legendFormat": "Vision HTTP 실패",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "D",
+          "expr": "lab_frame_duplicate_total",
+          "legendFormat": "중복",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "E",
+          "expr": "lab_frame_checksum_conflict_total",
+          "legendFormat": "체크섬 충돌",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "F",
+          "expr": "lab_frame_ack_lost_total",
+          "legendFormat": "ACK 유실",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "G",
+          "expr": "lab_frame_analysis_total{outcome=\"failure\"}",
+          "legendFormat": "분석 실패",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "H",
+          "expr": "sum(lab_spool_cleanup_total{outcome=\"failure\"})",
+          "legendFormat": "삭제 실패",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "실험 안전 중단",
+      "description": "ABORTED 게이지와 사유별 중단 횟수.",
+      "id": 23,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 37,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "lab_experiment_aborted",
+          "legendFormat": "ABORTED",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "lab_experiment_stop_total",
+          "legendFormat": "{{reason}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prometheus"
+          }
+        }
+      ]
+    }
+  ]
+}

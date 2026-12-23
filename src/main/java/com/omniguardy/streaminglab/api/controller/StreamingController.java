@@ -14,6 +14,7 @@ import com.omniguardy.streaminglab.session.model.StreamingSession;
 import com.omniguardy.streaminglab.session.service.SessionService;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import com.omniguardy.streaminglab.monitoring.SessionMetrics;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -57,9 +58,15 @@ public class StreamingController implements StreamingControllerDocs {
 
     @PostMapping
     @Override
-    public ResponseEntity<StreamingSession.Snapshot> create(@RequestBody(required = false) CreateSession request) {
+    public ResponseEntity<StreamingSession.Snapshot> create(@RequestBody(required = false) CreateSession request,
+            @RequestHeader(value = "X-Lab-Session-Class", defaultValue = "normal") String sessionClass) {
         CreateSession target = request == null ? new CreateSession(null, null) : request;
-        StreamingSession.Snapshot snapshot = sessions.create(target.targetFps(), target.captureDurationMs());
+        var group = switch (sessionClass) {
+            case "normal" -> SessionMetrics.Group.NORMAL;
+            case "delayed" -> SessionMetrics.Group.DELAYED;
+            default -> throw new LabException(HttpStatus.BAD_REQUEST, "INVALID_SESSION_CLASS", "Expected normal or delayed");
+        };
+        StreamingSession.Snapshot snapshot = sessions.create(target.targetFps(), target.captureDurationMs(), group);
         return ResponseEntity.created(URI.create(SESSIONS + "/" + snapshot.sessionId())).body(snapshot);
     }
 
@@ -105,6 +112,7 @@ public class StreamingController implements StreamingControllerDocs {
                 response.setStatus(result.responseStatus().value());
                 response.setHeader("Connection", "close");
                 response.setContentLength(1);
+                registry.counter("lab.frame.ack.lost").increment();
                 response.flushBuffer();
                 return null;
             }

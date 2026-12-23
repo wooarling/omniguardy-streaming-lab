@@ -22,6 +22,8 @@ public class LabConfiguration {
     FrameProcessor frameProcessor(LabProperties lab, ProcessingProperties settings, VisionClient vision,
                                   MeterRegistry meters, InMemorySessionRepository sessions) throws IOException {
         var strategy = ProcessingProperties.Strategy.parse(lab.strategy());
+        meters.gauge("lab.strategy.info", java.util.List.of(io.micrometer.core.instrument.Tag.of("strategy", strategy.name())),
+                strategy, ignored -> 1);
         var sync = new SynchronousFrameProcessor(vision, meters);
         if (strategy == ProcessingProperties.Strategy.SYNC) {
             return sync;

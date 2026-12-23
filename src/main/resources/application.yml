@@ -14,6 +14,17 @@ server:
     max-swallow-size: 2MB
 
 management:
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+        lab.streaming.frame.request: true
+        lab.frame.queue.wait: true
+        lab.frame.end.to.end: true
+        lab.vision.request: true
+        lab.vision.analysis: true
+        lab.session.duration: true
+        lab.session.capture.to.analysis: true
   endpoints:
     web:
       exposure:

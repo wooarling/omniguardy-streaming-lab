@@ -96,6 +96,7 @@ public final class AsyncFrameProcessor implements FrameProcessor, AutoCloseable 
             if (stopReason.get() != null) {
                 return stopped(session, frame);
             }
+            count("saturated");
             return switch (settings.policy()) {
                 case DROP -> fail(session, frame, "QUEUE_DROPPED", HttpStatus.TOO_MANY_REQUESTS);
                 case BLOCKING -> block(session, frame, jpeg);

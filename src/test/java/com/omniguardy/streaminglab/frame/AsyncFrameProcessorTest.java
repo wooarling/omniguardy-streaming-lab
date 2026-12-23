@@ -71,6 +71,9 @@ class AsyncFrameProcessorTest {
                 assertThat(async.process(session, reserve(session, 1), JPEG).responseStatus()).isEqualTo(HttpStatus.ACCEPTED);
                 assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
                 assertThat(async.process(session, reserve(session, 2), JPEG).frame().state()).isEqualTo(FrameRecord.State.QUEUED);
+                assertThat(meters.get("lab.queue.frames").gauge().value()).isEqualTo(1);
+                assertThat(meters.get("lab.queue.jpeg.bytes").gauge().value()).isEqualTo(JPEG.length);
+                assertThat(meters.get("lab.worker.active").gauge().value()).isEqualTo(1);
                 var third = async.process(session, reserve(session, 3), JPEG);
                 switch (policy) {
                     case DROP -> assertThat(third.frame().failure()).isEqualTo("QUEUE_DROPPED");
@@ -86,6 +89,7 @@ class AsyncFrameProcessorTest {
                         }
                     }
                 }
+                assertThat(meters.get("lab.queue.events").tag("outcome", "saturated").counter().count()).isEqualTo(1);
                 session.reportCapture(new StreamingSession.CaptureReport(3, NOW, NOW));
                 assertThat(session.completeTransmission().state()).isEqualTo(StreamingSession.State.FINALIZING);
             } finally {

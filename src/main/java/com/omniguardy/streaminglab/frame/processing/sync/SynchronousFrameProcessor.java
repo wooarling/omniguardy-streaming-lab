@@ -7,19 +7,16 @@ import com.omniguardy.streaminglab.session.model.StreamingSession;
 import com.omniguardy.streaminglab.vision.client.VisionClient;
 import com.omniguardy.streaminglab.vision.dto.VisionResult;
 import io.micrometer.core.instrument.MeterRegistry;
-import io.micrometer.core.instrument.Timer;
 import java.util.concurrent.TimeUnit;
 
 public class SynchronousFrameProcessor implements FrameProcessor {
 
     private final VisionClient vision;
-    private final Timer endToEnd;
     private final MeterRegistry meters;
 
     public SynchronousFrameProcessor(VisionClient vision, MeterRegistry meters) {
         this.vision = vision;
         this.meters = meters;
-        this.endToEnd = meters.timer("lab.frame.end.to.end");
     }
 
     @Override
@@ -47,8 +44,11 @@ public class SynchronousFrameProcessor implements FrameProcessor {
 
     private FrameRecord complete(StreamingSession session, FrameRecord frame, String failure, Long elapsed) {
         var result = session.finishAnalysis(frame.metadata().sequence(), failure, elapsed);
+        if (elapsed != null) {
+            meters.timer("lab.vision.analysis", "outcome", failure == null ? "success" : "failure")
+                    .record(elapsed, TimeUnit.NANOSECONDS);
+        }
         meters.counter("lab.frame.analysis", "outcome", failure == null ? "success" : "failure").increment();
-        endToEnd.record(Math.max(0, result.endToEndNanos()), TimeUnit.NANOSECONDS);
         return result;
     }
 }

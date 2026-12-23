@@ -39,7 +39,7 @@ public interface StreamingControllerDocs {
              "outOfOrderFrames":0,"createdAt":"2026-01-01T00:00:00Z","captureStartedAt":null,"captureCompletedAt":null,
              "transmissionStartedAt":null,"transmissionCompletedAt":null,"analysisStartedAt":null,
              "analysisCompletedAt":null,"terminalAt":null,"queuedFrames":0,"analyzingFrames":0,
-             "sessionElapsedNanos":null,"closingDelayNanos":null}
+             "sessionElapsedNanos":null,"closingDelayNanos":null,"sessionClass":"normal","captureToAnalysisNanos":null,"firstReceptionTickNanos":null,"terminalTickNanos":null}
             """;
     String CAPTURED = """
             {"sessionId":"f31a08dd-27aa-4d22-8a4d-8656db3c1234","state":"OPEN","captureState":"COMPLETE",
@@ -49,7 +49,7 @@ public interface StreamingControllerDocs {
              "createdAt":"2026-01-01T00:00:00Z","captureStartedAt":"2026-01-01T00:00:00Z",
              "captureCompletedAt":"2026-01-01T00:00:07Z","transmissionStartedAt":"2026-01-01T00:00:01Z",
              "transmissionCompletedAt":null,"analysisStartedAt":null,"analysisCompletedAt":null,"terminalAt":null,
-             "queuedFrames":1,"analyzingFrames":0,"sessionElapsedNanos":null,"closingDelayNanos":null}
+             "queuedFrames":1,"analyzingFrames":0,"sessionElapsedNanos":null,"closingDelayNanos":null,"sessionClass":"normal","captureToAnalysisNanos":null,"firstReceptionTickNanos":null,"terminalTickNanos":null}
             """;
     String METADATA = "\"metadata\":{\"sessionId\":\"" + ID + "\",\"sequence\":1,\"generatedAt\":\"" + AT
             + "\",\"size\":9841,\"sha256\":\"" + SHA + "\"},";
@@ -57,32 +57,32 @@ public interface StreamingControllerDocs {
     String SUCCESS = ACK + """
             "analysisStartedAt":"2026-01-01T00:00:00Z","analysisCompletedAt":"2026-01-01T00:00:00.020Z",
             "state":"SUCCEEDED","failure":null,"visionElapsedNanos":20000000,"queuedAt":null,"queueMedium":null,
-            "queueWaitNanos":null,"endToEndNanos":20000000,"dequeuedAt":null}}
+            "queueWaitNanos":null,"endToEndNanos":20000000,"dequeuedAt":null,"serverElapsedNanos":20000000}}
             """;
     String QUEUED = ACK + """
             "analysisStartedAt":null,"analysisCompletedAt":null,"state":"QUEUED","failure":null,
             "visionElapsedNanos":null,"queuedAt":"2026-01-01T00:00:00Z","queueMedium":"MEMORY",
-            "queueWaitNanos":null,"endToEndNanos":null,"dequeuedAt":null}}
+            "queueWaitNanos":null,"endToEndNanos":null,"dequeuedAt":null,"serverElapsedNanos":null}}
             """;
     String DROP = ACK + """
             "analysisStartedAt":null,"analysisCompletedAt":"2026-01-01T00:00:00Z","state":"FAILED",
             "failure":"QUEUE_DROPPED","visionElapsedNanos":null,"queuedAt":null,"queueMedium":null,
-            "queueWaitNanos":null,"endToEndNanos":0,"dequeuedAt":null}}
+            "queueWaitNanos":null,"endToEndNanos":0,"dequeuedAt":null,"serverElapsedNanos":0}}
             """;
     String VISION_ERROR = ACK + """
             "analysisStartedAt":"2026-01-01T00:00:00Z","analysisCompletedAt":"2026-01-01T00:00:02Z","state":"FAILED",
             "failure":"VISION_HTTP_500","visionElapsedNanos":2000000000,"queuedAt":null,"queueMedium":null,
-            "queueWaitNanos":null,"endToEndNanos":2000000000,"dequeuedAt":null}}
+            "queueWaitNanos":null,"endToEndNanos":2000000000,"dequeuedAt":null,"serverElapsedNanos":2000000000}}
             """;
     String VISION_TIMEOUT = ACK + """
             "analysisStartedAt":"2026-01-01T00:00:00Z","analysisCompletedAt":"2026-01-01T00:00:02Z","state":"FAILED",
             "failure":"VISION_TIMEOUT","visionElapsedNanos":2000000000,"queuedAt":null,"queueMedium":null,
-            "queueWaitNanos":null,"endToEndNanos":2000000000,"dequeuedAt":null}}
+            "queueWaitNanos":null,"endToEndNanos":2000000000,"dequeuedAt":null,"serverElapsedNanos":2000000000}}
             """;
     String STOPPED = ACK + """
             "analysisStartedAt":null,"analysisCompletedAt":"2026-01-01T00:00:00Z","state":"FAILED",
             "failure":"EXPERIMENT_STOPPED","visionElapsedNanos":null,"queuedAt":null,"queueMedium":null,
-            "queueWaitNanos":null,"endToEndNanos":0,"dequeuedAt":null}}
+            "queueWaitNanos":null,"endToEndNanos":0,"dequeuedAt":null,"serverElapsedNanos":0}}
             """;
     String SEALED = """
             {"sessionId":"f31a08dd-27aa-4d22-8a4d-8656db3c1234","state":"FINALIZING","captureState":"COMPLETE",
@@ -92,7 +92,7 @@ public interface StreamingControllerDocs {
              "createdAt":"2026-01-01T00:00:00Z","captureStartedAt":"2026-01-01T00:00:00Z",
              "captureCompletedAt":"2026-01-01T00:00:07Z","transmissionStartedAt":"2026-01-01T00:00:01Z",
              "transmissionCompletedAt":"2026-01-01T00:00:07Z","analysisStartedAt":null,"analysisCompletedAt":null,
-             "terminalAt":null,"queuedFrames":1,"analyzingFrames":0,"sessionElapsedNanos":null,"closingDelayNanos":null}
+             "terminalAt":null,"queuedFrames":1,"analyzingFrames":0,"sessionElapsedNanos":null,"closingDelayNanos":null,"sessionClass":"normal","captureToAnalysisNanos":null,"firstReceptionTickNanos":null,"terminalTickNanos":null}
             """;
 
     @Operation(summary = "세션 생성", description = "촬영 목표를 지정합니다. 값 생략 시 서버 설정을 사용합니다. 신규 세션은 보관 한도와 선택적 Admission Control의 적용을 받습니다.")
@@ -110,7 +110,10 @@ public interface StreamingControllerDocs {
     ResponseEntity<StreamingSession.Snapshot> create(
             @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/json",
                 schema = @Schema(implementation = CreateSession.class),
-                examples = @ExampleObject(value = "{\"targetFps\":30,\"captureDurationMs\":7000}"))) CreateSession request);
+                examples = @ExampleObject(value = "{\"targetFps\":30,\"captureDurationMs\":7000}"))) CreateSession request,
+            @Parameter(name = "X-Lab-Session-Class", in = io.swagger.v3.oas.annotations.enums.ParameterIn.HEADER,
+                    description = "실험 세션 분류", schema = @Schema(allowableValues = {"normal", "delayed"},
+                    defaultValue = "normal")) String sessionClass);
 
     @Operation(summary = "JPEG 프레임 전송", description = """
             JPEG와 헤더를 검증하고 같은 Sequence의 체크섬을 비교합니다. SYNC는 분석을 기다리며 비동기는 Queue 접수 시 202를 반환합니다.

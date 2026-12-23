@@ -5,6 +5,7 @@ import com.omniguardy.streaminglab.config.ProcessingProperties;
 import com.omniguardy.streaminglab.frame.processing.FrameProcessor;
 import com.omniguardy.streaminglab.frame.processing.async.AsyncFrameProcessor;
 import io.micrometer.core.instrument.MeterRegistry;
+import com.omniguardy.streaminglab.monitoring.SessionMetrics;
 import com.omniguardy.streaminglab.exception.LabException;
 import com.omniguardy.streaminglab.session.model.StreamingSession;
 import com.omniguardy.streaminglab.session.repository.InMemorySessionRepository;
@@ -34,7 +35,7 @@ public class SessionService {
         meters.gauge("lab.session.active", sessions, InMemorySessionRepository::activeCount);
     }
 
-    public StreamingSession.Snapshot create(Integer fps, Long captureDurationMs) {
+    public StreamingSession.Snapshot create(Integer fps, Long captureDurationMs, SessionMetrics.Group group) {
         int targetFps = fps == null ? defaults.targetFps() : fps;
         Duration duration = captureDurationMs == null ? defaults.captureDuration() : Duration.ofMillis(captureDurationMs);
         if (targetFps < 1 || duration.isZero() || duration.isNegative()
@@ -44,8 +45,8 @@ public class SessionService {
         try {
             requireRunning();
             var session = admission.enabled()
-                    ? sessions.admit(targetFps, duration, admission.maxActiveSessions(), this::pressure)
-                    : sessions.create(targetFps, duration);
+                    ? sessions.admit(targetFps, duration, admission.maxActiveSessions(), this::pressure, group)
+                    : sessions.create(targetFps, duration, group);
             processor.startExperiment();
             var snapshot = session.snapshot();
             try {

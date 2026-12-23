@@ -1,0 +1,80 @@
+{
+  "defaults": {
+    "fps": 30, "duration_ms": 7000, "sessions": 1, "start_interval_ms": 0,
+    "width": 640, "height": 480, "quality": 80, "seed": 42, "samples": 8,
+    "camera_senders": 8, "camera_buffer": 64, "camera_timeout_ms": 4000,
+    "camera_retries": 0, "camera_retry_interval_ms": 100, "camera_retry_timeout_ms": 10000,
+    "workers": 16, "vision_concurrent": 16, "mock_concurrent": 16, "vision_delay_ms": 20,
+    "vision_connect_timeout_ms": 1000, "vision_timeout_ms": 2000, "vision_retries": 0,
+    "vision_retry_interval_ms": 50, "vision_retry_timeout_ms": 10000,
+    "queue_capacity": 128, "queue_bytes": 33554432, "session_capacity": 32,
+    "session_bytes": 8388608, "session_in_flight": 2, "block_timeout_ms": 250,
+    "spool_max_files": 256, "spool_max_bytes": 67108864, "spool_wait_ms": 250,
+    "admission": false, "admission_active_limit": 16, "admission_max_queued": 96,
+    "timeout_s": 120, "ready_timeout_s": 30, "safety_duration_s": 100, "safety_backlog": 4096,
+    "safety_heap_percent": 80, "sample_interval_s": 1, "min_free_mib": 1024, "log_mib": 8,
+    "warmup_sessions": 1, "repeats": 1, "min_generated_fraction": 0.95,
+    "require_monitoring": true, "prometheus_port": 9090,
+    "profile": false, "jfr_duration_s": 75, "jfr_max_mib": 32, "dump_limit": 2,
+    "dump_at_s": [5], "dump_queue_threshold": 64,
+    "strategy": "SYNC", "policy": "drop", "expected": "complete", "extra_delay_ms": 0,
+    "fault": "none", "fault_delay_ms": 5000, "fault_sequence": 1, "ack_loss": false, "probe": "none"
+  },
+  "scenarios": {
+    "0": {
+      "settings": {"warmup_sessions": 0},
+      "cases": {
+        "smoke": {},
+        "spool-pilot": {"strategy": "ASYNC_BOUNDED", "policy": "disk-spooling",
+                        "workers": 4, "queue_bytes": 1, "expected": "spool-cleanup"}
+      }
+    },
+    "1": {
+      "settings": {"sessions": 5, "vision_delay_ms": 50},
+      "cases": {
+        "sync": {},
+        "unbounded": {"strategy": "ASYNC_UNBOUNDED"},
+        "bounded": {"strategy": "ASYNC_BOUNDED", "policy": "blocking", "expected": "load"}
+      }
+    },
+    "2": {
+      "settings": {"sessions": 5, "strategy": "ASYNC_BOUNDED", "workers": 4, "vision_delay_ms": 100, "queue_capacity": 16, "expected": "load"},
+      "cases": {
+        "blocking": {"policy": "blocking"},
+        "drop": {},
+        "spool": {"policy": "disk-spooling"},
+        "admission": {"admission": true, "admission_active_limit": 3, "expected": "admission"}
+      }
+    },
+    "3": {
+      "settings": {"sessions": 2, "workers": 4, "vision_delay_ms": 30, "extra_delay_ms": 150,
+                   "queue_capacity": 128, "policy": "blocking", "expected": "load"},
+      "cases": {
+        "shared": {"strategy": "ASYNC_BOUNDED"},
+        "session": {"strategy": "ASYNC_SESSION_QUEUE"},
+        "fair": {"strategy": "ASYNC_SESSION_FAIR"}
+      }
+    },
+    "4": {
+      "settings": {"warmup_sessions": 0},
+      "cases": {
+        "ack-loss": {"strategy": "ASYNC_BOUNDED", "ack_loss": true, "camera_retries": 2, "expected": "ack-loss"},
+        "response-loss": {"fault": "response-loss", "vision_retries": 2, "expected": "response-loss"},
+        "http-5xx": {"fault": "http-5xx", "expected": "http-5xx"},
+        "timeout": {"fault": "timeout", "expected": "timeout"},
+        "duplicate": {"camera_senders": 1, "probe": "duplicate", "expected": "duplicate"},
+        "reorder": {"camera_senders": 1, "probe": "reorder", "expected": "reorder"},
+        "missing": {"camera_senders": 1, "probe": "missing", "expected": "missing"},
+        "conflict": {"camera_senders": 1, "probe": "conflict", "expected": "conflict"},
+        "saturation": {"strategy": "ASYNC_BOUNDED", "workers": 1, "queue_capacity": 1, "vision_delay_ms": 200, "expected": "saturation"},
+        "spool-limit": {"strategy": "ASYNC_BOUNDED", "policy": "disk-spooling", "workers": 1,
+                        "queue_capacity": 1, "vision_delay_ms": 200, "spool_max_bytes": 1, "expected": "spool-limit"},
+        "admission": {"sessions": 2, "admission": true, "admission_active_limit": 1, "expected": "admission"}
+      }
+    },
+    "5": {
+      "settings": {"expected": "load"},
+      "cases": {"selected": {}}
+    }
+  }
+}

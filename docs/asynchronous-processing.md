@@ -54,6 +54,6 @@ Mock은 `--delay-ms=20 --jitter-ms=0 --seed=42 --max-concurrent=16`이 기본입
 
 ## 관측과 비교 항목
 
-프레임 결과에는 생성·접수·Queue 진입·Worker 할당·분석 시작·완료 시각과 Queue 대기, Vision 경과 시간 및 End-to-End 시간이 남습니다. 생성 시각은 카메라 시계를 사용하므로 다른 호스트 간 비교에는 시계 차이를 고려해야 합니다. 세션 결과에는 생성부터 종료까지의 시간과 전송 종료 후 추가 지연이 남습니다. Actuator에서 `lab.queue.*`, `lab.worker.active`, `lab.vision.*`, `lab.frame.*`, `lab.session.*`, `lab.spool.*` 및 실험 중단 상태를 확인할 수 있습니다. 메트릭 태그에는 세션 ID나 Sequence를 넣지 않습니다.
+프레임 결과에는 생성·접수·Queue 진입·Worker 할당·분석 시작·완료 시각이 남습니다. 실험 집계는 서버 내부 monotonic 접수-확정 시간과 카메라 내부 생성-ACK 시간을 따로 사용합니다. 기존 `endToEndNanos`는 호환용으로 유지하며 집계에서 제외합니다. 세션 결과에는 생성부터 종료까지의 시간과 전송 종료 후 추가 지연이 남습니다. Actuator에서 `lab.queue.*`, `lab.worker.active`, `lab.vision.*`, `lab.frame.*`, `lab.session.*`, `lab.spool.*` 및 실험 중단 상태를 확인할 수 있습니다. 메트릭 태그에는 세션 ID나 Sequence를 넣지 않습니다.
 
 공용 Queue와 세션별 Queue, Fair Scheduler를 같은 입력과 전체 Vision 한도에서 비교합니다. 지연 세션이 같은 Worker Pool을 점유할 때 정상 세션의 대기·종료 시간이 어떻게 달라지는지, 각 Backpressure 정책이 전송 대기·프레임 정합성·메모리·디스크에 어떤 비용을 만드는지 검증합니다. 부하 조건과 반복 횟수는 후속 파일럿에서 확정합니다.

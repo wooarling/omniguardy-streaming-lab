@@ -105,7 +105,7 @@ class AsyncStreamingApiTest {
                 .andExpect(jsonPath("$.openapi").exists()).andReturn().getResponse().getContentAsString();
         assertThat(json).contains("/api/sessions/{id}/frames/{sequence}", "/api/sessions/processing",
                 "/api/sessions/{id}/capture-completion", "image/jpeg", "\"binary\"",
-                "QUEUE_DROPPED", "ADMISSION_ACTIVE_SESSIONS")
+                "QUEUE_DROPPED", "ADMISSION_ACTIVE_SESSIONS", "X-Lab-Session-Class", "serverElapsedNanos")
                 .doesNotContain("/actuator", "/vision/sessions");
         mvc.perform(get("/swagger-ui/index.html")).andExpect(status().isOk());
     }

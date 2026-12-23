@@ -4,12 +4,16 @@ import com.omniguardy.streaminglab.exception.LabException;
 import com.omniguardy.streaminglab.frame.model.FrameMetadata;
 import com.omniguardy.streaminglab.frame.model.FrameRecord;
 import io.swagger.v3.oas.annotations.media.Schema;
+import com.omniguardy.streaminglab.monitoring.SessionMetrics;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.LongSupplier;
 import java.util.TreeMap;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -59,7 +63,11 @@ public final class StreamingSession {
             @Schema(description = "Worker 대기 또는 할당 후 분석 시작 전인 프레임") int queuedFrames,
             @Schema(description = "Vision 분석 처리 중인 프레임") int analyzingFrames,
             @Schema(description = "세션 생성부터 최종 상태 확정까지 나노초", nullable = true) Long sessionElapsedNanos,
-            @Schema(description = "전송 종료부터 최종 상태 확정까지 나노초", nullable = true) Long closingDelayNanos) {}
+            @Schema(description = "전송 종료부터 최종 상태 확정까지 나노초", nullable = true) Long closingDelayNanos,
+            @Schema(description = "정상·지연 실험 세션 분류") String sessionClass,
+            @Schema(description = "서버 촬영 보고 접수부터 분석 확정까지 나노초", nullable = true) Long captureToAnalysisNanos,
+            @Schema(description = "JVM monotonic 첫 프레임 접수 시점", nullable = true) Long firstReceptionTickNanos,
+            @Schema(description = "JVM monotonic 세션 최종화 시점", nullable = true) Long terminalTickNanos) {}
 
     public record Result(Snapshot session,
                          @Schema(description = "촬영 보고 이후 실제 생성 범위에서 미수신인 Sequence") List<Integer> missingSequences,
@@ -74,6 +82,19 @@ public final class StreamingSession {
     private final int targetFrames;
     private final int maxFrames;
     private final Clock clock;
+    private final LongSupplier ticker;
+    private final long createdTick;
+    private final SessionMetrics metrics;
+    private final SessionMetrics.Group group;
+    private final Map<Integer, Long> receivedTicks = new HashMap<>();
+    private final Map<Integer, Long> queuedTicks = new HashMap<>();
+    private long captureTick;
+    private long closingTick;
+    private Long sessionElapsed;
+    private Long closingDelay;
+    private Long captureToAnalysis;
+    private Long firstReceptionTick;
+    private Long terminalTick;
     private final Instant createdAt;
     private final TreeMap<Integer, FrameRecord> frames = new TreeMap<>();
     private final BitSet succeeded = new BitSet();
@@ -96,6 +117,15 @@ public final class StreamingSession {
     private boolean closed;
 
     public StreamingSession(UUID id, int targetFps, Duration duration, int maxFrames, Clock clock) {
+        this(id, targetFps, duration, maxFrames, clock, System::nanoTime, SessionMetrics.Group.NORMAL, null);
+    }
+
+    public StreamingSession(UUID id, int targetFps, Duration duration, int maxFrames, Clock clock,
+                            LongSupplier ticker, SessionMetrics.Group group, SessionMetrics metrics) {
+        this.ticker = ticker;
+        this.createdTick = ticker.getAsLong();
+        this.group = group;
+        this.metrics = metrics;
         this.id = id;
         this.targetFps = targetFps;
         this.captureDuration = duration;
@@ -130,14 +160,17 @@ public final class StreamingSession {
 
         // 프레임 예약과 순서 검사를 한 세션 락에서 처리해 동시 중복 분석을 막는다.
         Instant now = touch();
+        long receivedTick = ticker.getAsLong();
         if (transmissionStartedAt == null) {
             transmissionStartedAt = now;
+            firstReceptionTick = receivedTick;
         }
         if (!frames.isEmpty() && sequence < frames.lastKey()) {
             outOfOrder.add(sequence);
         }
         FrameRecord received = new FrameRecord(metadata, now, null, null, FrameRecord.State.RECEIVED, null, null);
         frames.put(sequence, received);
+        receivedTicks.put(sequence, receivedTick);
         inFlight++;
         return new Reception(received, false);
     }
@@ -149,6 +182,7 @@ public final class StreamingSession {
         }
         var queuedFrame = frame.queue(touch(), medium);
         frames.put(sequence, queuedFrame);
+        queuedTicks.put(sequence, ticker.getAsLong());
         queued++;
         return queuedFrame;
     }
@@ -158,7 +192,7 @@ public final class StreamingSession {
             if (frame.state() != FrameRecord.State.QUEUED) {
                 throw new IllegalStateException("Expected a queued frame");
             }
-            return frame.dispatch(touch());
+            return frame.dispatch(touch(), ticker.getAsLong() - queuedTicks.remove(sequence));
         });
     }
 
@@ -188,7 +222,9 @@ public final class StreamingSession {
             case RECEIVED -> { }
             case FAILED, SUCCEEDED -> throw new IllegalStateException("Frame already finalized");
         }
-        FrameRecord finished = previous.finish(now, failure, visionElapsedNanos);
+        long elapsed = ticker.getAsLong() - receivedTicks.remove(sequence);
+        queuedTicks.remove(sequence);
+        FrameRecord finished = previous.finish(now, failure, visionElapsedNanos, elapsed);
         frames.put(sequence, finished);
         inFlight--;
         if (failure == null) {
@@ -196,6 +232,9 @@ public final class StreamingSession {
             succeededCount++;
         } else {
             failedCount++;
+        }
+        if (metrics != null) {
+            metrics.frame(group, failure == null, elapsed);
         }
         updateCompletion(now);
         return finished;
@@ -225,6 +264,7 @@ public final class StreamingSession {
             throw conflict("CAPTURE_COUNT_CONFLICT", "Capture count is lower than a received sequence");
         }
         capture = report;
+        captureTick = ticker.getAsLong();
         updateCompletion(touch());
         return snapshot();
     }
@@ -236,6 +276,7 @@ public final class StreamingSession {
         }
         if (transmissionCompletedAt == null) {
             transmissionCompletedAt = touch();
+            closingTick = ticker.getAsLong();
             updateCompletion(transmissionCompletedAt);
         }
         return snapshot();
@@ -269,8 +310,7 @@ public final class StreamingSession {
                 failedCount, duplicateCount, conflictCount, outOfOrder.size(), createdAt,
                 capture == null ? null : capture.startedAt(), capture == null ? null : capture.completedAt(),
                 transmissionStartedAt, transmissionCompletedAt, analysisStartedAt, analysisCompletedAt, terminalAt, queued, analyzing,
-                terminalAt == null ? null : Duration.between(createdAt, terminalAt).toNanos(),
-                terminalAt == null ? null : Duration.between(transmissionCompletedAt, terminalAt).toNanos());
+                sessionElapsed, closingDelay, group.label(), captureToAnalysis, firstReceptionTick, terminalTick);
     }
 
     public synchronized Result result() {
@@ -336,9 +376,19 @@ public final class StreamingSession {
         boolean allExpectedReceived = capture != null && frames.size() == capture.actualGeneratedFrames();
         if (analysisCompletedAt == null && inFlight == 0 && (allExpectedReceived || transmissionCompletedAt != null)) {
             analysisCompletedAt = now;
+            captureToAnalysis = ticker.getAsLong() - captureTick;
+            if (metrics != null) {
+                metrics.analysis(group, allSucceeded(), captureToAnalysis);
+            }
         }
         if (terminalAt == null && transmissionCompletedAt != null && inFlight == 0) {
             terminalAt = now;
+            terminalTick = ticker.getAsLong();
+            sessionElapsed = terminalTick - createdTick;
+            closingDelay = terminalTick - closingTick;
+            if (metrics != null) {
+                metrics.terminal(group, allSucceeded(), sessionElapsed, closingDelay);
+            }
         }
     }
 

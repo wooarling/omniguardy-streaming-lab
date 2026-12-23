@@ -18,6 +18,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.LongAdder;
 
 public final class MockVisionServer implements AutoCloseable {
 
@@ -77,6 +78,8 @@ public final class MockVisionServer implements AutoCloseable {
     private final ConcurrentHashMap<UUID, SessionLog> logs = new ConcurrentHashMap<>();
     private final Semaphore processingSlots;
     private final Semaphore sessionSlots;
+    private final LongAdder requests = new LongAdder();
+    private final LongAdder rejectedBeforeLedger = new LongAdder();
 
     MockVisionServer(Settings settings, Clock clock, Delay delay) throws IOException {
         this.settings = settings;
@@ -91,6 +94,7 @@ public final class MockVisionServer implements AutoCloseable {
                 new ArrayBlockingQueue<>(32), new ThreadPoolExecutor.CallerRunsPolicy());
         server.setExecutor(workers);
         server.createContext("/vision/sessions/", this::handle);
+        server.createContext("/vision/status", this::status);
     }
 
     void start() {
@@ -148,8 +152,30 @@ public final class MockVisionServer implements AutoCloseable {
         }
     }
 
+    private void status(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            if (!exchange.getRequestMethod().equals("GET")) {
+                reply(exchange, 405);
+                return;
+            }
+            String json = """
+                    {"requests":%d,"rejectedBeforeLedger":%d,"inFlight":%d,"maxConcurrent":%d,"baseDelayMs":%d,
+                     "extraDelayMs":%d,"extraSession":%s,"jitterMs":%d,"fault":"%s"}
+                    """.formatted(requests.sum(), rejectedBeforeLedger.sum(),
+                    settings.maxConcurrent() - processingSlots.availablePermits(), settings.maxConcurrent(),
+                    settings.delayMs(), settings.extraDelayMs(), SessionLog.quoted(settings.extraSession()),
+                    settings.jitterMs(), settings.fault());
+            byte[] bytes = json.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+        }
+    }
+
     private void process(HttpExchange exchange, UUID session, int sequence) throws IOException {
+        requests.increment();
         if (!processingSlots.tryAcquire()) {
+            rejectedBeforeLedger.increment();
             reply(exchange, 503);
             return;
         }
@@ -169,6 +195,7 @@ public final class MockVisionServer implements AutoCloseable {
                 return current;
             });
             if (log == null) {
+                rejectedBeforeLedger.increment();
                 reply(exchange, 503);
                 return;
             }
@@ -199,7 +226,13 @@ public final class MockVisionServer implements AutoCloseable {
                 }
             }
             Fault fault = settings.faultFor(session, sequence);
-            delay.sleep(session, sequence, settings.delay(session, sequence) + (fault == Fault.TIMEOUT ? settings.faultDelayMs() : 0L));
+            long injectedDelay = settings.delay(session, sequence) + (fault == Fault.TIMEOUT ? settings.faultDelayMs() : 0L);
+            long began = System.nanoTime();
+            try {
+                delay.sleep(session, sequence, injectedDelay);
+            } finally {
+                log.recordAnalysis(sequence, injectedDelay, System.nanoTime() - began);
+            }
             outcome = switch (fault) {
                 case HTTP_5XX -> Outcome.HTTP_5XX;
                 case RESPONSE_LOSS -> Outcome.RESPONSE_LOST;
@@ -310,6 +343,13 @@ public final class MockVisionServer implements AutoCloseable {
             lastFinished = at;
         }
 
+        synchronized void recordAnalysis(int sequence, long delayMs, long elapsed) {
+            AttemptStats stats = entries.get(sequence);
+            stats.analyses++;
+            stats.appliedDelayMs = delayMs;
+            stats.analysisElapsedNanos = elapsed;
+        }
+
         synchronized boolean expired(Instant cutoff) {
             return active == 0 && !lastFinished.isAfter(cutoff);
         }
@@ -329,6 +369,9 @@ public final class MockVisionServer implements AutoCloseable {
                 AttemptStats stats = entry.getValue();
                 json.append("{\"sequence\":").append(entry.getKey()).append(",\"attempts\":").append(stats.attempts)
                         .append(",\"successfulAttempts\":").append(stats.successes())
+                        .append(",\"analysisAttempts\":").append(stats.analyses)
+                        .append(",\"appliedDelayMs\":").append(quotedNumber(stats.appliedDelayMs))
+                        .append(",\"analysisElapsedNanos\":").append(quotedNumber(stats.analysisElapsedNanos))
                         .append(",\"lastOutcome\":").append(quoted(stats.lastOutcome))
                         .append(",\"lastSha256\":").append(quoted(stats.lastDigest))
                         .append(",\"lastFinishedAt\":").append(quoted(stats.lastFinished))
@@ -346,6 +389,10 @@ public final class MockVisionServer implements AutoCloseable {
             return json.append("]}").toString();
         }
 
+        private static String quotedNumber(Long value) {
+            return value == null ? "null" : value.toString();
+        }
+
         private static String quoted(Object value) {
             return value == null ? "null" : "\"" + value + "\"";
         }
@@ -353,6 +400,9 @@ public final class MockVisionServer implements AutoCloseable {
 
     private static final class AttemptStats {
         long attempts;
+        long analyses;
+        Long appliedDelayMs;
+        Long analysisElapsedNanos;
         boolean processing;
         String checksum;
         final EnumMap<Outcome, Long> outcomes = new EnumMap<>(Outcome.class);
