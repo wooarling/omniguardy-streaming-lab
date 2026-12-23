@@ -52,7 +52,7 @@ class MockVisionServerTest {
 
     @Test
     void lostResponsesPreserveOneLogicalFrameAndBothAttempts() throws Exception {
-        var settings = MockVisionServer.Settings.parse("--port=0", "--fault=response-loss", "--fault-sequence=2");
+        var settings = MockVisionServer.Settings.parse("--port=0", "--fault=response-loss", "--fault-sequence=2", "--idempotency=false");
         try (var mock = new MockVisionServer(settings, Clock.systemUTC(), (session, sequence, ms) -> {});
              var client = HttpClient.newHttpClient()) {
             mock.start();
@@ -70,6 +70,63 @@ class MockVisionServerTest {
             assertThat(result).contains("\"attempts\":2", "\"processedFrames\":1", "\"successfulAttempts\":2",
                     "\"RESPONSE_LOST\":2");
         }
+    }
+
+    @Test
+    void visionRetryRecoversLostResponseWithOneLogicalAnalysis() throws Exception {
+        var settings = MockVisionServer.Settings.parse("--port=0", "--fault=response-loss", "--fault-sequence=1");
+        try (var mock = new MockVisionServer(settings, Clock.systemUTC(), (session, sequence, ms) -> {});
+             var registry = new SimpleMeterRegistry();
+             var client = HttpClient.newHttpClient();
+             var vision = new VisionClient(retryProperties(mock.port()), registry)) {
+            mock.start();
+            var sample = JpegDataset.create(16, 16, 0.8f, 42, 1).getFirst();
+            UUID id = UUID.randomUUID();
+            var frame = new FrameMetadata(id, 1, Instant.now(), sample.jpeg().length, sample.sha256());
+            assertThat(vision.analyze(frame, sample.jpeg()).responseStatus()).isEqualTo(HttpStatus.OK);
+            assertThat(registry.get("lab.vision.retries").counter().count()).isEqualTo(1);
+            URI uri = URI.create("http://127.0.0.1:" + mock.port() + "/vision/sessions/" + id);
+            var query = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(2)).build();
+            assertThat(client.send(query, HttpResponse.BodyHandlers.ofString()).body())
+                    .contains("\"attempts\":2", "\"processedFrames\":1", "\"successfulAttempts\":1",
+                            "\"RESPONSE_LOST\":1", "\"REPLAYED\":1");
+            var other = JpegDataset.create(16, 16, 0.8f, 43, 1).getFirst();
+            var conflict = new FrameMetadata(id, 1, frame.generatedAt(), other.jpeg().length, other.sha256());
+            assertThat(vision.analyze(conflict, other.jpeg()).failure()).isEqualTo("VISION_HTTP_409");
+            assertThat(registry.get("lab.vision.retries").counter().count()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void visionRetryStopsAfterConfiguredAttemptsOnPersistentFailure() throws Exception {
+        var settings = MockVisionServer.Settings.parse("--port=0", "--fault=http-5xx");
+        try (var mock = new MockVisionServer(settings, Clock.systemUTC(), (session, sequence, ms) -> {});
+             var registry = new SimpleMeterRegistry();
+             var vision = new VisionClient(retryProperties(mock.port()), registry)) {
+            mock.start();
+            var sample = JpegDataset.create(16, 16, 0.8f, 42, 1).getFirst();
+            var metadata = new FrameMetadata(UUID.randomUUID(), 1, Instant.now(), sample.jpeg().length, sample.sha256());
+            assertThat(vision.analyze(metadata, sample.jpeg()).failure()).isEqualTo("VISION_HTTP_500");
+            assertThat(registry.get("lab.vision.retries").counter().count()).isEqualTo(1);
+            assertThat(registry.get("lab.vision.request").timer().count()).isEqualTo(2);
+        }
+    }
+
+    @Test
+    void cameraDistinguishesReceiptFromAnalysisAndSkipsTerminalFailures() {
+        assertThat(VirtualCamera.classify(202, "QUEUED")).isEqualTo("ACCEPTED");
+        assertThat(VirtualCamera.classify(200, "SUCCEEDED")).isEqualTo("SUCCEEDED");
+        assertThat(VirtualCamera.classify(200, "FAILED")).isEqualTo("FRAME_FAILED");
+        assertThat(VirtualCamera.classify(202, "")).isEqualTo("ACK_LOST");
+        assertThat(VirtualCamera.retryable(202, "RECEIVED")).isTrue();
+        assertThat(VirtualCamera.retryable(503, "")).isTrue();
+        assertThat(VirtualCamera.retryable(429, "FAILED")).isFalse();
+        assertThat(VirtualCamera.retryable(409, "")).isFalse();
+    }
+
+    private static LabProperties retryProperties(int port) {
+        return new LabProperties("sync", null, new LabProperties.Vision(URI.create("http://127.0.0.1:" + port),
+                Duration.ofSeconds(1), Duration.ofSeconds(2), 1, 1, Duration.ofMillis(1), Duration.ofSeconds(5)), null);
     }
 
     private static LabProperties properties(int port) {

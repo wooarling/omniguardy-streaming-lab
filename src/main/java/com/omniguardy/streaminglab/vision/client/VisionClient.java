@@ -13,6 +13,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.time.Duration;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -27,10 +28,12 @@ public class VisionClient implements AutoCloseable {
     private final HttpClient client;
     private final ThreadPoolExecutor httpWorkers;
     private final Timer elapsed;
+    private final MeterRegistry registry;
     private final Semaphore slots;
 
     public VisionClient(LabProperties properties, MeterRegistry registry) {
         this.settings = properties.vision();
+        this.registry = registry;
         int workers = Math.min(8, settings.maxConcurrent());
         this.httpWorkers = new ThreadPoolExecutor(workers, workers, 0, TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(128), new ThreadPoolExecutor.CallerRunsPolicy());
@@ -41,43 +44,86 @@ public class VisionClient implements AutoCloseable {
                 .build();
         this.slots = new Semaphore(settings.maxConcurrent());
         this.elapsed = registry.timer("lab.vision.request");
+        registry.gauge("lab.vision.in.flight", this, VisionClient::activeRequests);
+    }
+
+    public int activeRequests() {
+        return settings.maxConcurrent() - slots.availablePermits();
     }
 
     public VisionResult analyze(FrameMetadata frame, byte[] jpeg) {
-        URI uri = settings.baseUrl().resolve("/vision/sessions/" + frame.sessionId() + "/frames/" + frame.sequence());
-        HttpRequest request = HttpRequest.newBuilder(uri)
-                .timeout(settings.requestTimeout())
-                .header("Content-Type", "image/jpeg")
-                .header("X-Frame-Sha256", frame.sha256())
-                .POST(HttpRequest.BodyPublishers.ofByteArray(jpeg))
-                .build();
-
-        // 처리 전략이 바뀌어도 동일한 HTTP 동시 호출 한도를 적용한다.
+        // 재시도 동안에도 하나의 슬롯을 유지해 전략마다 같은 동시 호출 한도를 적용한다.
         if (!slots.tryAcquire()) {
             return new VisionResult(HttpStatus.SERVICE_UNAVAILABLE, "VISION_LIMIT", null);
         }
         long started = System.nanoTime();
+        long budget = settings.retries() == 0 ? settings.requestTimeout().toNanos() : settings.retryTimeout().toNanos();
+        String failure = "VISION_TIMEOUT";
+        HttpStatus status = HttpStatus.GATEWAY_TIMEOUT;
+        boolean uncertain = false;
         try {
-            // 헤더에 담긴 처리 확인값만 읽어 Vision 본문 수신을 기다리지 않는다.
-            HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            response.body().close();
-            if (response.statusCode() == 204 && response.headers().firstValue("X-Processed-Sha256")
-                    .filter(frame.sha256()::equals).isPresent()) {
-                return VisionResult.success(System.nanoTime() - started);
+            for (int attempt = 0; attempt <= settings.retries(); attempt++) {
+                long remaining = budget - (System.nanoTime() - started);
+                if (remaining <= 0) {
+                    break;
+                }
+                if (attempt > 0) {
+                    registry.counter("lab.vision.retries").increment();
+                }
+                HttpRequest request = request(frame, jpeg, settings.retries() == 0 ? settings.requestTimeout()
+                        : Duration.ofNanos(Math.min(remaining, settings.requestTimeout().toNanos())));
+                long requestStarted = System.nanoTime();
+                boolean retryable;
+                try {
+                    HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                    response.body().close();
+                    int code = response.statusCode();
+                    if (code == 204 && response.headers().firstValue("X-Processed-Sha256")
+                            .filter(frame.sha256()::equals).isPresent()) {
+                        return VisionResult.success(System.nanoTime() - started);
+                    }
+                    status = HttpStatus.BAD_GATEWAY;
+                    failure = code == 204 ? "VISION_INVALID_RECEIPT" : "VISION_HTTP_" + code;
+                    uncertain |= code == 204 || code == 425;
+                    retryable = code == 425 || code == 429 || code >= 500 && code <= 599;
+                } catch (HttpTimeoutException ex) {
+                    failure = "VISION_TIMEOUT";
+                    status = HttpStatus.GATEWAY_TIMEOUT;
+                    uncertain = true;
+                    retryable = true;
+                } catch (IOException ex) {
+                    failure = "VISION_IO_ERROR";
+                    status = HttpStatus.BAD_GATEWAY;
+                    uncertain = true;
+                    retryable = true;
+                } finally {
+                    elapsed.record(System.nanoTime() - requestStarted, TimeUnit.NANOSECONDS);
+                }
+                long wait = settings.retryInterval().toNanos();
+                if (!retryable || attempt == settings.retries() || budget - (System.nanoTime() - started) <= wait) {
+                    break;
+                }
+                TimeUnit.NANOSECONDS.sleep(wait);
             }
-            String failure = response.statusCode() == 204 ? "VISION_INVALID_RECEIPT" : "VISION_HTTP_" + response.statusCode();
-            return error(HttpStatus.BAD_GATEWAY, failure, started);
-        } catch (HttpTimeoutException ex) {
-            return error(HttpStatus.GATEWAY_TIMEOUT, "VISION_TIMEOUT", started);
+            // 기존 오류 코드는 유지하고, 재시도 이후 결과 미확정도 명시한다.
+            return error(status, settings.retries() > 0 && uncertain ? "VISION_UNCERTAIN_" + failure.substring(7) : failure,
+                    started);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             return error(HttpStatus.SERVICE_UNAVAILABLE, "VISION_INTERRUPTED", started);
-        } catch (IOException ex) {
-            return error(HttpStatus.BAD_GATEWAY, "VISION_IO_ERROR", started);
         } finally {
             slots.release();
-            elapsed.record(System.nanoTime() - started, TimeUnit.NANOSECONDS);
         }
+    }
+
+    private HttpRequest request(FrameMetadata frame, byte[] jpeg, Duration timeout) {
+        URI uri = settings.baseUrl().resolve("/vision/sessions/" + frame.sessionId() + "/frames/" + frame.sequence());
+        return HttpRequest.newBuilder(uri)
+                .timeout(timeout)
+                .header("Content-Type", "image/jpeg")
+                .header("X-Frame-Sha256", frame.sha256())
+                .POST(HttpRequest.BodyPublishers.ofByteArray(jpeg))
+                .build();
     }
 
     @Override

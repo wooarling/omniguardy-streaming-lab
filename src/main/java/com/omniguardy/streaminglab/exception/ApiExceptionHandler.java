@@ -1,5 +1,6 @@
 package com.omniguardy.streaminglab.exception;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -12,7 +13,8 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 @RestControllerAdvice
 public class ApiExceptionHandler {
 
-    public record ErrorResponse(String code, String message) {}
+    public record ErrorResponse(@Schema(description = "오류 코드", example = "SESSION_NOT_FOUND") String code,
+                                @Schema(description = "요청 실패 설명", example = "Session does not exist") String message) {}
 
     @ExceptionHandler(LabException.class)
     ResponseEntity<ErrorResponse> handle(LabException ex) {

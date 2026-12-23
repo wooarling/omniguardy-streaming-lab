@@ -21,12 +21,7 @@ public final class JpegValidator {
             throw invalid("Body must contain one complete JPEG");
         }
 
-        String sha256;
-        try {
-            sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(jpeg));
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException(ex);
-        }
+        String sha256 = sha256(jpeg);
         if (!sha256.equalsIgnoreCase(reportedSha256)) {
             throw new LabException(HttpStatus.UNPROCESSABLE_ENTITY, "CHECKSUM_MISMATCH", "Checksum does not match the JPEG");
         }
@@ -45,6 +40,14 @@ public final class JpegValidator {
             reader.dispose();
         }
         return sha256;
+    }
+
+    public static String sha256(byte[] jpeg) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(jpeg));
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException(ex);
+        }
     }
 
     private static LabException invalid(String message) {

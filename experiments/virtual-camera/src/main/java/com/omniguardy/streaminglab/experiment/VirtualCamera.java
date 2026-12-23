@@ -11,6 +11,8 @@ import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.UUID;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -27,19 +29,29 @@ public final class VirtualCamera {
 
     private record Settings(URI server, int fps, int durationMs, int sessions, int startIntervalMs,
                             int timeoutMs, int senders, int buffer, int width, int height,
-                            float quality, long seed, int samples, Path csvDir) {
+                            float quality, long seed, int samples, Path csvDir,
+                            int retries, int retryIntervalMs, int retryTimeoutMs, List<UUID> sessionIds) {
         static Settings parse(String[] args) {
             Options options = new Options(args);
             String csv = options.take("csv-dir", "");
+            String ids = options.take("session-ids", "");
+            List<UUID> sessionIds = ids.isEmpty() ? List.of()
+                    : Arrays.stream(ids.split(",", -1)).map(UUID::fromString).toList();
             var settings = new Settings(URI.create(options.take("server", "http://127.0.0.1:8080")),
                     options.integer("fps", 30, 1, 240), options.integer("duration-ms", 7000, 1, 600_000),
-                    options.integer("sessions", 1, 1, 32), options.integer("start-interval-ms", 0, 0, 60_000),
+                    options.integer("sessions", sessionIds.isEmpty() ? 1 : sessionIds.size(), 1, 32), options.integer("start-interval-ms", 0, 0, 60_000),
                     options.integer("timeout-ms", 4000, 1, 120_000), options.integer("max-sends", 8, 1, 64),
                     options.integer("buffer", 64, 1, 10_000),
                     options.integer("width", 640, 1, 1920), options.integer("height", 480, 1, 1080),
                     options.integer("quality", 80, 1, 100) / 100f, options.longValue("seed", 42),
-                    options.integer("samples", 8, 1, 32), csv.isEmpty() ? null : Path.of(csv));
+                    options.integer("samples", 8, 1, 32), csv.isEmpty() ? null : Path.of(csv),
+                    options.integer("retries", 0, 0, 10), options.integer("retry-interval-ms", 100, 1, 120_000),
+                    options.integer("retry-timeout-ms", 10_000, 1, 300_000), sessionIds);
             options.assertConsumed();
+            if (!sessionIds.isEmpty() && (sessionIds.size() != settings.sessions
+                    || sessionIds.stream().distinct().count() != sessionIds.size())) {
+                throw new IllegalArgumentException("Supply one distinct session UUID per camera");
+            }
             if (settings.target() > 10_000 || (long) settings.width * settings.height * settings.samples > 32_000_000) {
                 throw new IllegalArgumentException("Capture target or JPEG dataset exceeds the camera's memory guard");
             }
@@ -62,6 +74,7 @@ public final class VirtualCamera {
         long queueWaitNs = -1;
         long requestElapsedNs = -1;
         int status;
+        int attempts;
         int queueDepth;
         String outcome = "BUFFER_DROPPED";
 
@@ -133,9 +146,14 @@ public final class VirtualCamera {
         String target = """
                 {"targetFps":%d,"captureDurationMs":%d}
                 """.formatted(settings.fps, settings.durationMs);
-        var created = send(json("/api/sessions", "POST", target));
-        requireStatus(created, 201);
-        String path = created.headers().firstValue("Location").orElseThrow();
+        String path;
+        if (settings.sessionIds.isEmpty()) {
+            var created = send(json("/api/sessions", "POST", target));
+            requireStatus(created, 201);
+            path = created.headers().firstValue("Location").orElseThrow();
+        } else {
+            path = "/api/sessions/" + settings.sessionIds.get(index);
+        }
 
         Capture capture = new Capture(path, index);
         captureClock.execute(capture::start);
@@ -220,20 +238,44 @@ public final class VirtualCamera {
         void upload(FrameSample frame, JpegDataset.Sample sample) {
             long startedSending = System.nanoTime();
             frame.queueWaitNs = startedSending - frame.queuedAt;
+            frame.outcome = "TIMEOUT";
             try {
-                var response = send(request(path + "/frames/" + frame.sequence)
-                        .header("Content-Type", "image/jpeg")
-                        .header("X-Frame-Generated-At", frame.generatedAt.toString())
-                        .header("X-Frame-Sha256", sample.sha256())
-                        .PUT(HttpRequest.BodyPublishers.ofByteArray(sample.jpeg())).build());
-                frame.status = response.statusCode();
-                frame.outcome = response.statusCode() == 200 ? "SUCCEEDED" : "HTTP_ERROR";
+                long budget = TimeUnit.MILLISECONDS.toNanos(settings.retries == 0
+                        ? settings.timeoutMs : settings.retryTimeoutMs);
+                for (int attempt = 0; attempt <= settings.retries; attempt++) {
+                    long remaining = budget - (System.nanoTime() - startedSending);
+                    if (remaining <= 0) {
+                        break;
+                    }
+                    frame.attempts++;
+                    try {
+                        var response = send(request(path + "/frames/" + frame.sequence)
+                                .header("Content-Type", "image/jpeg")
+                                .header("X-Frame-Generated-At", frame.generatedAt.toString())
+                                .header("X-Frame-Sha256", sample.sha256())
+                                .PUT(HttpRequest.BodyPublishers.ofByteArray(sample.jpeg())).build(),
+                                Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(settings.timeoutMs)));
+                        frame.status = response.statusCode();
+                        String state = response.headers().firstValue("X-Frame-State").orElse("");
+                        frame.outcome = classify(frame.status, state);
+                        if (!retryable(frame.status, state)) {
+                            break;
+                        }
+                    } catch (ExecutionException | TimeoutException ex) {
+                        frame.outcome = ex instanceof TimeoutException
+                                || ex.getCause() instanceof java.net.http.HttpTimeoutException ? "TIMEOUT" : "TRANSPORT_ERROR";
+                    }
+                    long pause = TimeUnit.MILLISECONDS.toNanos(settings.retryIntervalMs);
+                    if (attempt == settings.retries || budget - (System.nanoTime() - startedSending) <= pause) {
+                        break;
+                    }
+                    TimeUnit.NANOSECONDS.sleep(pause);
+                }
             } catch (InterruptedException ex) {
                 frame.outcome = "INTERRUPTED";
                 Thread.currentThread().interrupt();
-            } catch (ExecutionException | TimeoutException | RuntimeException ex) {
-                frame.outcome = ex instanceof TimeoutException || ex.getCause() instanceof java.net.http.HttpTimeoutException
-                        ? "TIMEOUT" : "TRANSPORT_ERROR";
+            } catch (RuntimeException ex) {
+                frame.outcome = "TRANSPORT_ERROR";
             } finally {
                 frame.requestElapsedNs = System.nanoTime() - startedSending;
                 pending.arriveAndDeregister();
@@ -243,27 +285,55 @@ public final class VirtualCamera {
         void printSummary() throws IOException {
             long attempted = frames.stream().filter(frame -> frame.queueWaitNs >= 0).count();
             long succeeded = frames.stream().filter(frame -> "SUCCEEDED".equals(frame.outcome)).count();
+            long accepted = frames.stream().filter(frame -> "ACCEPTED".equals(frame.outcome)).count();
+            long retries = frames.stream().mapToLong(frame -> Math.max(0, frame.attempts - 1)).sum();
             long maxWait = frames.stream().mapToLong(frame -> frame.queueWaitNs).max().orElse(-1);
             double avgWait = frames.stream().mapToLong(frame -> frame.queueWaitNs).filter(n -> n >= 0).average().orElse(-1);
             long maxDeviation = frames.stream().skip(1).mapToLong(frame -> Math.abs(frame.intervalDeviationNs)).max().orElse(-1);
             System.out.printf("camera=%d session=%s target=%d generated=%d unsampled=%d attempted=%d succeeded=%d "
-                            + "failed=%d bufferDropped=%d intervalMaxAbsDeviationNs=%d queueMaxWaitNs=%d "
+                            + "acceptedPending=%d failed=%d retries=%d bufferDropped=%d intervalMaxAbsDeviationNs=%d queueMaxWaitNs=%d "
                             + "queueAvgWaitNs=%.0f queueDepthSampleMax=%d%n",
                     index, path, settings.target(), frames.size(), settings.target() - frames.size(), attempted,
-                    succeeded, attempted - succeeded, frames.size() - attempted, maxDeviation, maxWait, avgWait,
+                    succeeded, accepted, attempted - succeeded - accepted, retries, frames.size() - attempted, maxDeviation, maxWait, avgWait,
                     queueHighWater);
             if (settings.csvDir != null) {
                 Path file = settings.csvDir.resolve(path.substring(path.lastIndexOf('/') + 1) + ".csv");
                 try (var writer = Files.newBufferedWriter(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-                    writer.write("sequence,generated_at,interval_deviation_ns,queue_depth_sample,queue_wait_ns,request_ns,http_status,outcome\n");
+                    writer.write("sequence,generated_at,interval_deviation_ns,queue_depth_sample,queue_wait_ns,request_ns,http_status,attempts,outcome\n");
                     for (FrameSample frame : frames) {
-                        writer.write("%d,%s,%d,%d,%d,%d,%d,%s%n".formatted(frame.sequence, frame.generatedAt,
+                        writer.write("%d,%s,%d,%d,%d,%d,%d,%d,%s%n".formatted(frame.sequence, frame.generatedAt,
                                 frame.intervalDeviationNs, frame.queueDepth, frame.queueWaitNs, frame.requestElapsedNs,
-                                frame.status, frame.outcome));
+                                frame.status, frame.attempts, frame.outcome));
                     }
                 }
             }
         }
+    }
+
+    static String classify(int status, String state) {
+        if (status == 200 && state.equals("SUCCEEDED")) {
+            return "SUCCEEDED";
+        }
+        if (status == 202 && (state.equals("QUEUED") || state.equals("PROCESSING"))) {
+            return "ACCEPTED";
+        }
+        if (state.equals("FAILED")) {
+            return "FRAME_FAILED";
+        }
+        if (state.equals("RECEIVED")) {
+            return "ACK_PENDING";
+        }
+        return status == 200 || status == 202 ? "ACK_LOST" : "HTTP_ERROR";
+    }
+
+    static boolean retryable(int status, String state) {
+        if (state.equals("FAILED")) {
+            return false;
+        }
+        if (state.equals("RECEIVED") || (state.isEmpty() && (status == 200 || status == 202))) {
+            return true;
+        }
+        return status == 408 || status == 425 || status == 429 || status >= 500 && status <= 599;
     }
 
     private HttpRequest.Builder request(String path) {
@@ -276,9 +346,14 @@ public final class VirtualCamera {
     }
 
     private HttpResponse<Void> send(HttpRequest request) throws InterruptedException, ExecutionException, TimeoutException {
+        return send(request, TimeUnit.MILLISECONDS.toNanos(settings.timeoutMs));
+    }
+
+    private HttpResponse<Void> send(HttpRequest request, long timeoutNanos)
+            throws InterruptedException, ExecutionException, TimeoutException {
         var exchange = client.sendAsync(request, HttpResponse.BodyHandlers.discarding());
         try {
-            return exchange.get(settings.timeoutMs, TimeUnit.MILLISECONDS);
+            return exchange.get(timeoutNanos, TimeUnit.NANOSECONDS);
         } catch (InterruptedException | TimeoutException ex) {
             exchange.cancel(true);
             throw ex;

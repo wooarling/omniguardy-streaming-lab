@@ -1,17 +1,21 @@
 package com.omniguardy.streaminglab.api.controller;
 
+import com.omniguardy.streaminglab.api.docs.StreamingControllerDocs;
 import com.omniguardy.streaminglab.api.dto.FrameAck;
 import com.omniguardy.streaminglab.api.dto.StreamingRequests.CreateSession;
 import com.omniguardy.streaminglab.config.LabProperties;
+import com.omniguardy.streaminglab.config.ProcessingProperties;
 import com.omniguardy.streaminglab.exception.LabException;
 import com.omniguardy.streaminglab.frame.model.FrameMetadata;
 import com.omniguardy.streaminglab.frame.model.JpegValidator;
 import com.omniguardy.streaminglab.frame.processing.FrameProcessor;
+import com.omniguardy.streaminglab.frame.processing.ProcessingStatus;
 import com.omniguardy.streaminglab.session.model.StreamingSession;
 import com.omniguardy.streaminglab.session.service.SessionService;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.net.URI;
 import java.time.Instant;
@@ -31,7 +35,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping(StreamingController.SESSIONS)
-public class StreamingController {
+public class StreamingController implements StreamingControllerDocs {
 
     static final String SESSIONS = "/api/sessions";
     private final SessionService sessions;
@@ -39,28 +43,32 @@ public class StreamingController {
     private final LabProperties.Capture limits;
     private final MeterRegistry registry;
     private final Timer frameRequests;
+    private final ProcessingProperties.AckLoss ackLoss;
 
     public StreamingController(SessionService sessions, FrameProcessor processor, LabProperties properties,
-                               MeterRegistry registry) {
+                               ProcessingProperties processing, MeterRegistry registry) {
         this.sessions = sessions;
         this.processor = processor;
         this.limits = properties.capture();
         this.registry = registry;
+        this.ackLoss = processing.ackLoss();
         this.frameRequests = registry.timer("lab.streaming.frame.request");
     }
 
     @PostMapping
-    ResponseEntity<StreamingSession.Snapshot> create(@RequestBody(required = false) CreateSession request) {
+    @Override
+    public ResponseEntity<StreamingSession.Snapshot> create(@RequestBody(required = false) CreateSession request) {
         CreateSession target = request == null ? new CreateSession(null, null) : request;
         StreamingSession.Snapshot snapshot = sessions.create(target.targetFps(), target.captureDurationMs());
         return ResponseEntity.created(URI.create(SESSIONS + "/" + snapshot.sessionId())).body(snapshot);
     }
 
     @PutMapping(path = "/{id}/frames/{sequence}", consumes = "image/jpeg")
-    ResponseEntity<FrameAck> upload(@PathVariable UUID id, @PathVariable int sequence,
+    @Override
+    public ResponseEntity<FrameAck> upload(@PathVariable UUID id, @PathVariable int sequence,
                                     @RequestHeader("X-Frame-Generated-At") String generatedAt,
                                     @RequestHeader("X-Frame-Sha256") String checksum,
-                                    HttpServletRequest request) {
+                                    HttpServletRequest request, HttpServletResponse response) throws IOException {
         Timer.Sample timing = Timer.start(registry);
         try {
             StreamingSession session = sessions.get(id);
@@ -76,47 +84,86 @@ public class StreamingController {
             } catch (DateTimeParseException ex) {
                 throw new LabException(HttpStatus.BAD_REQUEST, "INVALID_GENERATED_AT", "Expected an ISO-8601 instant");
             }
+            // 안전 중단 뒤 신규 입력은 JPEG 버퍼 할당 전에 거절한다. 기존 프레임의 ACK 재조회는 검증 후 처리한다.
+            if (!processor.acceptingFrames() && !session.hasFrame(sequence)) {
+                throw new LabException(HttpStatus.SERVICE_UNAVAILABLE, "EXPERIMENT_STOPPED", "Experiment is no longer accepting frames");
+            }
             byte[] jpeg = readJpeg(request);
             String sha256 = JpegValidator.validate(jpeg, checksum, limits.maxJpegPixels());
-            var reception = session.receive(new FrameMetadata(id, sequence, generated, jpeg.length, sha256));
+            var reception = reserve(session, new FrameMetadata(id, sequence, generated, jpeg.length, sha256));
             if (reception.duplicate()) {
+                registry.counter("lab.frame.duplicate").increment();
                 HttpStatus status = switch (reception.frame().state()) {
-                    case RECEIVED, PROCESSING -> HttpStatus.ACCEPTED;
+                    case RECEIVED, QUEUED, PROCESSING -> HttpStatus.ACCEPTED;
                     case SUCCEEDED, FAILED -> HttpStatus.OK;
                 };
-                return ResponseEntity.status(status).body(new FrameAck(true, true, reception.frame()));
+                return ack(status, new FrameAck(true, true, reception.frame()));
             }
             FrameProcessor.ProcessingResponse result = processor.process(session, reception.frame(), jpeg);
-            return ResponseEntity.status(result.responseStatus()).body(new FrameAck(true, false, result.frame()));
+            if (result.responseStatus().is2xxSuccessful() && ackLoss.matches(id, sequence)) {
+                // 접수 기록은 유지하고 의도적으로 짧은 본문으로 연결을 닫아 ACK 유실을 모사한다.
+                response.setStatus(result.responseStatus().value());
+                response.setHeader("Connection", "close");
+                response.setContentLength(1);
+                response.flushBuffer();
+                return null;
+            }
+            return ack(result.responseStatus(), new FrameAck(true, false, result.frame()));
         } finally {
             timing.stop(frameRequests);
         }
     }
 
     @PutMapping("/{id}/capture-completion")
-    StreamingSession.Snapshot reportCapture(@PathVariable UUID id, @RequestBody StreamingSession.CaptureReport report) {
+    @Override
+    public StreamingSession.Snapshot reportCapture(@PathVariable UUID id, @RequestBody StreamingSession.CaptureReport report) {
         return sessions.get(id).reportCapture(report);
     }
 
     @PutMapping("/{id}/transmission-completion")
-    StreamingSession.Snapshot completeTransmission(@PathVariable UUID id) {
+    @Override
+    public StreamingSession.Snapshot completeTransmission(@PathVariable UUID id) {
         return sessions.get(id).completeTransmission();
     }
 
     @GetMapping("/{id}")
-    StreamingSession.Snapshot status(@PathVariable UUID id) {
+    @Override
+    public StreamingSession.Snapshot status(@PathVariable UUID id) {
         return sessions.get(id).snapshot();
     }
 
     @GetMapping("/{id}/result")
-    StreamingSession.Result result(@PathVariable UUID id) {
+    @Override
+    public StreamingSession.Result result(@PathVariable UUID id) {
         return sessions.get(id).result();
     }
 
     @DeleteMapping("/{id}")
-    ResponseEntity<Void> delete(@PathVariable UUID id) {
+    @Override
+    public ResponseEntity<Void> delete(@PathVariable UUID id) {
         sessions.delete(id);
         return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/processing")
+    @Override
+    public ProcessingStatus processing() {
+        return processor.status();
+    }
+
+    private StreamingSession.Reception reserve(StreamingSession session, FrameMetadata metadata) {
+        try {
+            return session.receive(metadata);
+        } catch (LabException ex) {
+            if ("CHECKSUM_CONFLICT".equals(ex.code())) {
+                registry.counter("lab.frame.checksum.conflict").increment();
+            }
+            throw ex;
+        }
+    }
+
+    private ResponseEntity<FrameAck> ack(HttpStatus status, FrameAck body) {
+        return ResponseEntity.status(status).header("X-Frame-State", body.frame().state().name()).body(body);
     }
 
     private byte[] readJpeg(HttpServletRequest request) {

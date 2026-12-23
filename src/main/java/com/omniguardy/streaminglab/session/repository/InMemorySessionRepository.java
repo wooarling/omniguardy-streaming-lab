@@ -7,6 +7,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import org.springframework.http.HttpStatus;
@@ -37,6 +38,22 @@ public class InMemorySessionRepository {
             session = new StreamingSession(id, fps, duration, properties.capture().maxFrames(), clock);
         } while (sessions.putIfAbsent(id, session) != null);
         return session;
+    }
+
+    public synchronized StreamingSession admit(int fps, Duration duration, int activeLimit, Supplier<String> pressure) {
+        // 신규 생성끼리만 직렬화한다. 프레임 접수와 Vision 처리에는 저장소 락을 사용하지 않는다.
+        if (activeCount() >= activeLimit) {
+            throw new LabException(HttpStatus.SERVICE_UNAVAILABLE, "ADMISSION_ACTIVE_SESSIONS", "Active session limit reached");
+        }
+        String reason = pressure.get();
+        if (reason != null) {
+            throw new LabException(HttpStatus.SERVICE_UNAVAILABLE, reason, "New session rejected by resource limits");
+        }
+        return create(fps, duration);
+    }
+
+    public long activeCount() {
+        return sessions.values().stream().filter(StreamingSession::isActive).count();
     }
 
     public StreamingSession get(UUID id) {

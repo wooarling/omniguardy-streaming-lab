@@ -34,6 +34,14 @@ final class Options {
         return Long.parseLong(take(key, Long.toString(fallback)));
     }
 
+    boolean bool(String key, boolean fallback) {
+        return switch (take(key, Boolean.toString(fallback))) {
+            case "true" -> true;
+            case "false" -> false;
+            default -> throw new IllegalArgumentException("--" + key + " must be true or false");
+        };
+    }
+
     void assertConsumed() {
         if (!values.isEmpty()) {
             throw new IllegalArgumentException("Unknown settings: " + values.keySet());

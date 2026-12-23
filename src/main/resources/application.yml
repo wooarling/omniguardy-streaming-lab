@@ -31,8 +31,45 @@ lab:
     connect-timeout: 1s
     request-timeout: 2s
     max-concurrent: 16
+    retries: 0
+    retry-interval: 50ms
+    retry-timeout: 10s
   sessions:
     max-sessions: 32
     terminal-retention: 10m
     idle-retention: 15m
     cleanup-interval: 30s
+  processing:
+    workers: 16
+    queue-capacity: 128
+    queue-bytes: 33554432
+    session-capacity: 32
+    session-bytes: 8388608
+    session-in-flight: 2
+    policy: drop
+    block-timeout: 250ms
+    spool:
+      directory: ${java.io.tmpdir}
+      max-files: 256
+      max-bytes: 67108864
+      wait-timeout: 250ms
+      delete-retries: 2
+    admission:
+      enabled: false
+      max-active-sessions: 16
+      max-queued-frames: 96
+      max-queued-bytes: 25165824
+      max-disk-files: 192
+      max-disk-bytes: 50331648
+      max-heap-percent: 75
+    safety:
+      max-duration: 5m
+      max-backlog: 4096
+      max-heap-percent: 80
+    ack-loss:
+      enabled: false
+      sequence: 0
+
+springdoc:
+  paths-to-match: /api/sessions,/api/sessions/**
+  override-with-generic-response: false

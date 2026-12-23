@@ -22,11 +22,12 @@ import java.util.concurrent.TimeUnit;
 public final class MockVisionServer implements AutoCloseable {
 
     enum Fault { NONE, HTTP_5XX, TIMEOUT, RESPONSE_LOSS }
-    enum Outcome { SUCCEEDED, RESPONSE_LOST, HTTP_5XX, INVALID_INPUT, INTERRUPTED }
+    enum Outcome { SUCCEEDED, RESPONSE_LOST, HTTP_5XX, INVALID_INPUT, INTERRUPTED, REPLAYED, ALREADY_PROCESSING, CHECKSUM_CONFLICT }
+    private enum Claim { OWNER, CACHED, IN_FLIGHT, CONFLICT }
 
     record Settings(String host, int port, int delayMs, UUID extraSession, int extraDelayMs, int jitterMs, long seed,
                     int maxConcurrent, int maxSessions, int maxFrames, int maxJpegBytes, int retentionSeconds,
-                    Fault fault, UUID faultSession, int faultSequence, int faultDelayMs) {
+                    Fault fault, UUID faultSession, int faultSequence, int faultDelayMs, boolean idempotency) {
 
         static Settings parse(String... args) {
             Options options = new Options(args);
@@ -40,7 +41,8 @@ public final class MockVisionServer implements AutoCloseable {
                     options.integer("retention-seconds", 900, 1, 86_400),
                     Fault.valueOf(options.take("fault", "none").replace('-', '_').toUpperCase(Locale.ROOT)),
                     uuid(options.take("fault-session", "")), options.integer("fault-sequence", 0, 0, 10_000),
-                    options.integer("fault-delay-ms", 5000, 1, 120_000));
+                    options.integer("fault-delay-ms", 5000, 1, 120_000),
+                    options.bool("idempotency", true));
             options.assertConsumed();
             return settings;
         }
@@ -154,6 +156,7 @@ public final class MockVisionServer implements AutoCloseable {
         SessionLog log = null;
         String digest = null;
         Outcome outcome = Outcome.INVALID_INPUT;
+        boolean owner = false;
         try {
             log = logs.compute(session, (id, current) -> {
                 if (current == null) {
@@ -174,6 +177,27 @@ public final class MockVisionServer implements AutoCloseable {
                 return;
             }
 
+            if (settings.idempotency()) {
+                switch (log.claim(sequence, digest)) {
+                    case OWNER -> owner = true;
+                    case CACHED -> {
+                        outcome = Outcome.REPLAYED;
+                        exchange.getResponseHeaders().set("X-Processed-Sha256", digest);
+                        reply(exchange, 204);
+                        return;
+                    }
+                    case IN_FLIGHT -> {
+                        outcome = Outcome.ALREADY_PROCESSING;
+                        reply(exchange, 425);
+                        return;
+                    }
+                    case CONFLICT -> {
+                        outcome = Outcome.CHECKSUM_CONFLICT;
+                        reply(exchange, 409);
+                        return;
+                    }
+                }
+            }
             Fault fault = settings.faultFor(session, sequence);
             delay.sleep(session, sequence, settings.delay(session, sequence) + (fault == Fault.TIMEOUT ? settings.faultDelayMs() : 0L));
             outcome = switch (fault) {
@@ -182,7 +206,7 @@ public final class MockVisionServer implements AutoCloseable {
                 default -> Outcome.SUCCEEDED;
             };
             // 응답보다 처리 기록을 먼저 확정한다. 응답 유실과 클라이언트 연결 종료에도 기록은 남는다.
-            log.finish(sequence, outcome, digest, clock.instant());
+            log.finish(sequence, outcome, digest, clock.instant(), owner);
             log = null;
             if (outcome == Outcome.SUCCEEDED) {
                 exchange.getResponseHeaders().set("X-Processed-Sha256", digest);
@@ -197,7 +221,7 @@ public final class MockVisionServer implements AutoCloseable {
             reply(exchange, 503);
         } finally {
             if (log != null) {
-                log.finish(sequence, outcome, digest, clock.instant());
+                log.finish(sequence, outcome, digest, clock.instant(), owner);
             }
             processingSlots.release();
         }
@@ -256,8 +280,28 @@ public final class MockVisionServer implements AutoCloseable {
             active++;
         }
 
-        synchronized void finish(int sequence, Outcome outcome, String digest, Instant at) {
+        synchronized Claim claim(int sequence, String digest) {
+            // 체크섬 비교와 최초 분석 예약을 같은 세션 락에서 수행한다.
             AttemptStats stats = entries.get(sequence);
+            if (stats.checksum != null && !stats.checksum.equals(digest)) {
+                return Claim.CONFLICT;
+            }
+            if (stats.successes() > 0) {
+                return Claim.CACHED;
+            }
+            if (stats.processing) {
+                return Claim.IN_FLIGHT;
+            }
+            stats.checksum = digest;
+            stats.processing = true;
+            return Claim.OWNER;
+        }
+
+        synchronized void finish(int sequence, Outcome outcome, String digest, Instant at, boolean owner) {
+            AttemptStats stats = entries.get(sequence);
+            if (owner) {
+                stats.processing = false;
+            }
             stats.outcomes.merge(outcome, 1L, Long::sum);
             stats.lastOutcome = outcome;
             stats.lastDigest = digest;
@@ -309,6 +353,8 @@ public final class MockVisionServer implements AutoCloseable {
 
     private static final class AttemptStats {
         long attempts;
+        boolean processing;
+        String checksum;
         final EnumMap<Outcome, Long> outcomes = new EnumMap<>(Outcome.class);
         Outcome lastOutcome;
         String lastDigest;
