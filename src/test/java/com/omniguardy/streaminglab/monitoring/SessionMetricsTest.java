@@ -21,7 +21,8 @@ class SessionMetricsTest {
         UUID id = UUID.randomUUID();
         Instant now = Instant.parse("2026-01-01T00:00:00Z");
         var ticks = new AtomicLong(100);
-        try (var registry = new SimpleMeterRegistry()) {
+        var registry = new SimpleMeterRegistry();
+        try {
             var metrics = new SessionMetrics(registry);
             var session = new StreamingSession(id, 30, Duration.ofSeconds(7), 100,
                     Clock.fixed(now, ZoneOffset.UTC), ticks::get, SessionMetrics.Group.DELAYED, metrics);
@@ -56,13 +57,16 @@ class SessionMetricsTest {
                 assertThat(meter.getId().getTag("group")).isEqualTo("delayed");
                 assertThat(meter.getId().getTag("sessionId")).isNull();
             });
+        } finally {
+            registry.close();
         }
     }
 
     @Test
     void separatesIncompleteNormalSessionsFromSuccessfulDelayedSessions() {
         Instant now = Instant.EPOCH;
-        try (var registry = new SimpleMeterRegistry()) {
+        var registry = new SimpleMeterRegistry();
+        try {
             var session = new StreamingSession(UUID.randomUUID(), 30, Duration.ofSeconds(7), 100,
                     Clock.fixed(now, ZoneOffset.UTC), System::nanoTime, SessionMetrics.Group.NORMAL,
                     new SessionMetrics(registry));
@@ -70,6 +74,8 @@ class SessionMetricsTest {
             assertThat(session.completeTransmission().state()).isEqualTo(StreamingSession.State.INCOMPLETE);
             assertThat(registry.get("lab.session.terminal").tags("group", "normal", "outcome", "incomplete")
                     .counter().count()).isEqualTo(1);
+        } finally {
+            registry.close();
         }
     }
 }

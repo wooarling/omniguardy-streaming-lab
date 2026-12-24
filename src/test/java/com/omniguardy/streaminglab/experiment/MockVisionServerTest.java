@@ -37,16 +37,19 @@ class MockVisionServerTest {
     @Test
     void fiveHundredFailsTheStreamingVisionCall() throws Exception {
         var settings = MockVisionServer.Settings.parse("--port=0", "--fault=http-5xx", "--fault-sequence=1");
-        try (var mock = new MockVisionServer(settings, Clock.systemUTC(), (session, sequence, ms) -> {});
-             var registry = new SimpleMeterRegistry();
-             var vision = new VisionClient(properties(mock.port()), registry)) {
-            mock.start();
-            var sample = JpegDataset.create(16, 16, 0.8f, 42, 1).getFirst();
-            var result = vision.analyze(new FrameMetadata(UUID.randomUUID(), 1, Instant.now(),
-                    sample.jpeg().length, sample.sha256()), sample.jpeg());
-            assertThat(result.responseStatus()).isEqualTo(HttpStatus.BAD_GATEWAY);
-            assertThat(result.failure()).isEqualTo("VISION_HTTP_500");
-            assertThat(result.elapsedNanos()).isPositive();
+        try (var mock = new MockVisionServer(settings, Clock.systemUTC(), (session, sequence, ms) -> {})) {
+            var registry = new SimpleMeterRegistry();
+            try (var vision = new VisionClient(properties(mock.port()), registry)) {
+                mock.start();
+                var sample = JpegDataset.create(16, 16, 0.8f, 42, 1).getFirst();
+                var result = vision.analyze(new FrameMetadata(UUID.randomUUID(), 1, Instant.now(),
+                        sample.jpeg().length, sample.sha256()), sample.jpeg());
+                assertThat(result.responseStatus()).isEqualTo(HttpStatus.BAD_GATEWAY);
+                assertThat(result.failure()).isEqualTo("VISION_HTTP_500");
+                assertThat(result.elapsedNanos()).isPositive();
+            } finally {
+                registry.close();
+            }
         }
     }
 
@@ -75,40 +78,46 @@ class MockVisionServerTest {
     @Test
     void visionRetryRecoversLostResponseWithOneLogicalAnalysis() throws Exception {
         var settings = MockVisionServer.Settings.parse("--port=0", "--fault=response-loss", "--fault-sequence=1");
-        try (var mock = new MockVisionServer(settings, Clock.systemUTC(), (session, sequence, ms) -> {});
-             var registry = new SimpleMeterRegistry();
-             var client = HttpClient.newHttpClient();
-             var vision = new VisionClient(retryProperties(mock.port()), registry)) {
-            mock.start();
-            var sample = JpegDataset.create(16, 16, 0.8f, 42, 1).getFirst();
-            UUID id = UUID.randomUUID();
-            var frame = new FrameMetadata(id, 1, Instant.now(), sample.jpeg().length, sample.sha256());
-            assertThat(vision.analyze(frame, sample.jpeg()).responseStatus()).isEqualTo(HttpStatus.OK);
-            assertThat(registry.get("lab.vision.retries").counter().count()).isEqualTo(1);
-            URI uri = URI.create("http://127.0.0.1:" + mock.port() + "/vision/sessions/" + id);
-            var query = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(2)).build();
-            assertThat(client.send(query, HttpResponse.BodyHandlers.ofString()).body())
-                    .contains("\"attempts\":2", "\"processedFrames\":1", "\"successfulAttempts\":1",
-                            "\"RESPONSE_LOST\":1", "\"REPLAYED\":1");
-            var other = JpegDataset.create(16, 16, 0.8f, 43, 1).getFirst();
-            var conflict = new FrameMetadata(id, 1, frame.generatedAt(), other.jpeg().length, other.sha256());
-            assertThat(vision.analyze(conflict, other.jpeg()).failure()).isEqualTo("VISION_HTTP_409");
-            assertThat(registry.get("lab.vision.retries").counter().count()).isEqualTo(1);
+        try (var mock = new MockVisionServer(settings, Clock.systemUTC(), (session, sequence, ms) -> {})) {
+            var registry = new SimpleMeterRegistry();
+            try (var client = HttpClient.newHttpClient();
+                 var vision = new VisionClient(retryProperties(mock.port()), registry)) {
+                mock.start();
+                var sample = JpegDataset.create(16, 16, 0.8f, 42, 1).getFirst();
+                UUID id = UUID.randomUUID();
+                var frame = new FrameMetadata(id, 1, Instant.now(), sample.jpeg().length, sample.sha256());
+                assertThat(vision.analyze(frame, sample.jpeg()).responseStatus()).isEqualTo(HttpStatus.OK);
+                assertThat(registry.get("lab.vision.retries").counter().count()).isEqualTo(1);
+                URI uri = URI.create("http://127.0.0.1:" + mock.port() + "/vision/sessions/" + id);
+                var query = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(2)).build();
+                assertThat(client.send(query, HttpResponse.BodyHandlers.ofString()).body())
+                        .contains("\"attempts\":2", "\"processedFrames\":1", "\"successfulAttempts\":1",
+                                "\"RESPONSE_LOST\":1", "\"REPLAYED\":1");
+                var other = JpegDataset.create(16, 16, 0.8f, 43, 1).getFirst();
+                var conflict = new FrameMetadata(id, 1, frame.generatedAt(), other.jpeg().length, other.sha256());
+                assertThat(vision.analyze(conflict, other.jpeg()).failure()).isEqualTo("VISION_HTTP_409");
+                assertThat(registry.get("lab.vision.retries").counter().count()).isEqualTo(1);
+            } finally {
+                registry.close();
+            }
         }
     }
 
     @Test
     void visionRetryStopsAfterConfiguredAttemptsOnPersistentFailure() throws Exception {
         var settings = MockVisionServer.Settings.parse("--port=0", "--fault=http-5xx");
-        try (var mock = new MockVisionServer(settings, Clock.systemUTC(), (session, sequence, ms) -> {});
-             var registry = new SimpleMeterRegistry();
-             var vision = new VisionClient(retryProperties(mock.port()), registry)) {
-            mock.start();
-            var sample = JpegDataset.create(16, 16, 0.8f, 42, 1).getFirst();
-            var metadata = new FrameMetadata(UUID.randomUUID(), 1, Instant.now(), sample.jpeg().length, sample.sha256());
-            assertThat(vision.analyze(metadata, sample.jpeg()).failure()).isEqualTo("VISION_HTTP_500");
-            assertThat(registry.get("lab.vision.retries").counter().count()).isEqualTo(1);
-            assertThat(registry.get("lab.vision.request").timer().count()).isEqualTo(2);
+        try (var mock = new MockVisionServer(settings, Clock.systemUTC(), (session, sequence, ms) -> {})) {
+            var registry = new SimpleMeterRegistry();
+            try (var vision = new VisionClient(retryProperties(mock.port()), registry)) {
+                mock.start();
+                var sample = JpegDataset.create(16, 16, 0.8f, 42, 1).getFirst();
+                var metadata = new FrameMetadata(UUID.randomUUID(), 1, Instant.now(), sample.jpeg().length, sample.sha256());
+                assertThat(vision.analyze(metadata, sample.jpeg()).failure()).isEqualTo("VISION_HTTP_500");
+                assertThat(registry.get("lab.vision.retries").counter().count()).isEqualTo(1);
+                assertThat(registry.get("lab.vision.request").timer().count()).isEqualTo(2);
+            } finally {
+                registry.close();
+            }
         }
     }
 

@@ -64,8 +64,9 @@ class AsyncFrameProcessorTest {
                 drained.countDown();
             }
         });
-        try (var meters = new SimpleMeterRegistry();
-             var async = new AsyncFrameProcessor(Strategy.ASYNC_BOUNDED, settings(policy, 1, 1, 10), 1, analysis, meters, () -> true)) {
+        var meters = new SimpleMeterRegistry();
+        try (var async = new AsyncFrameProcessor(Strategy.ASYNC_BOUNDED, settings(policy, 1, 1, 10),
+                1, analysis, meters, () -> true)) {
             var session = session();
             try {
                 assertThat(async.process(session, reserve(session, 1), JPEG).responseStatus()).isEqualTo(HttpStatus.ACCEPTED);
@@ -98,6 +99,8 @@ class AsyncFrameProcessorTest {
             assertThat(drained.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(session.snapshot().state()).isEqualTo(policy == Policy.DISK_SPOOLING
                     ? StreamingSession.State.COMPLETE : StreamingSession.State.INCOMPLETE);
+        } finally {
+            meters.close();
         }
         try (var files = Files.walk(temp)) {
             assertThat(files.noneMatch(file -> file.toString().endsWith(".jpg")
@@ -123,8 +126,9 @@ class AsyncFrameProcessorTest {
             }
             return null;
         });
-        try (var meters = new SimpleMeterRegistry();
-             var async = new AsyncFrameProcessor(Strategy.ASYNC_UNBOUNDED, settings(Policy.DROP, 1, 1, 2), 1, analysis, meters, () -> true)) {
+        var meters = new SimpleMeterRegistry();
+        try (var async = new AsyncFrameProcessor(Strategy.ASYNC_UNBOUNDED, settings(Policy.DROP, 1, 1, 2),
+                1, analysis, meters, () -> true)) {
             var session = session();
             async.process(session, reserve(session, 1), JPEG);
             assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
@@ -137,6 +141,8 @@ class AsyncFrameProcessorTest {
             assertThat(async.status().queueHighWater()).isEqualTo(2);
             assertThat(async.status().queuedFrames()).isZero();
             assertThat(session.result().failedSequences()).containsExactly(1, 2, 3);
+        } finally {
+            meters.close();
         }
     }
 
@@ -159,9 +165,9 @@ class AsyncFrameProcessorTest {
             }
             return null;
         });
-        try (var meters = new SimpleMeterRegistry();
-             var async = new AsyncFrameProcessor(Strategy.ASYNC_BOUNDED, settings(Policy.DISK_SPOOLING, 1, 1, 10),
-                     1, analysis, meters, () -> true)) {
+        var meters = new SimpleMeterRegistry();
+        try (var async = new AsyncFrameProcessor(Strategy.ASYNC_BOUNDED, settings(Policy.DISK_SPOOLING, 1, 1, 10),
+                1, analysis, meters, () -> true)) {
             var session = session();
             async.process(session, reserve(session, 1), JPEG);
             assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
@@ -173,6 +179,8 @@ class AsyncFrameProcessorTest {
             assertThat(session.result().failedSequences()).containsExactly(1, 2, 3);
             assertThat(async.status().diskFiles()).isZero();
             assertThat(temp.resolve("omniguardy-spool-v1/session-" + session.snapshot().sessionId())).doesNotExist();
+        } finally {
+            meters.close();
         }
     }
 
@@ -205,7 +213,8 @@ class AsyncFrameProcessorTest {
         Path orphan = Files.write(orphanDir.resolve(UUID.randomUUID() + ".jpg"), JPEG);
         Path original = Files.write(orphanDir.resolve("dataset.jpg"), JPEG);
         UUID session = UUID.randomUUID();
-        try (var meters = new SimpleMeterRegistry(); var spool = new DiskSpool(settings, 1, 4, meters)) {
+        var meters = new SimpleMeterRegistry();
+        try (var spool = new DiskSpool(settings, 1, 4, meters)) {
             assertThat(orphan).doesNotExist();
             assertThat(original).exists();
             var ticket = spool.store(session, JPEG);
@@ -216,6 +225,8 @@ class AsyncFrameProcessorTest {
             ticket.release();
             assertThat(spool.usage().files()).isZero();
             assertThat(root.resolve("session-" + session)).doesNotExist();
+        } finally {
+            meters.close();
         }
     }
 
