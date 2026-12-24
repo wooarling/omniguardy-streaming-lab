@@ -1,0 +1,5 @@
+{
+  "camera_senders": 16,
+  "vision_delay_ms": 150,
+  "profile": true
+}

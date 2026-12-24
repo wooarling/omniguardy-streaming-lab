@@ -31,6 +31,7 @@ import org.springframework.test.web.servlet.MockMvc;
 @SpringBootTest(classes = StreamingLabApplication.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
         "lab.strategy=async-session-fair", "lab.processing.workers=2", "lab.processing.session-in-flight=1",
+        "lab.capture.jpeg-read-mode=OPTIMIZED",
         "lab.processing.admission.enabled=true", "lab.processing.admission.max-active-sessions=2",
         "lab.processing.admission.max-heap-percent=100", "lab.processing.safety.max-heap-percent=100",
         "lab.processing.ack-loss.enabled=true", "lab.processing.ack-loss.sequence=1",

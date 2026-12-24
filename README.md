@@ -59,6 +59,22 @@ java -Xms64m -Xmx256m -Djdk.httpclient.connectionPoolSize=8 \
 
 실행별 원본과 검증 결과는 `results/runs/<run-id>/`, 반복 집계는 `results/batches/<batch-id>/aggregate.json`에 저장됩니다.
 
+### JPEG 요청 수신 방식 비교
+
+Queue에 넣기 전 HTTP 본문을 읽는 과정의 할당 비용을 비교합니다. 서버의 `lab.capture.jpeg-read-mode` 및 실험 JSON의 `jpeg_read_mode`는 기본값 `BASELINE`과 `OPTIMIZED`를 지원합니다. `BASELINE`은 기존 `readNBytes()`를 사용합니다. `OPTIMIZED`는 유효한 `Content-Length` 크기의 배열로 본문을 직접 읽으며, 길이를 알 수 없으면 기존 크기 제한 읽기를 사용합니다. 두 모드에서 JPEG 검증과 프레임 처리 설정은 동일합니다.
+
+새 코드가 반영된 서버 JAR와 실행 중인 모니터링을 사용해 Scenario 1의 Bounded Queue, Vision 150ms, 카메라 Sender 16 조건에서 비교합니다.
+
+```sh
+./scripts/experiment.sh 1 --case bounded \
+  --config experiments/scenarios/jpeg-read-150ms-profiled.json \
+  --step-config experiments/scenarios/jpeg-read-baseline.json \
+  --step-config experiments/scenarios/jpeg-read-optimized.json \
+  --repeats 3
+```
+
+`config.json`과 `summary.json`에서 수신 모드를 확인합니다. JFR 할당 샘플, Humongous Allocation 원인 GC, 샘플링 최대 Heap, GC 횟수와 Pause Time, 처리량, 처리 지연 P95, 프레임 실패·유실률, Heap 안전 중단 여부를 비교합니다. [지표별 결과 파일과 비교 방법](docs/experiment-guide.md#jpeg-요청-수신-방식-비교)
+
 - Swagger UI [http://localhost:8080/swagger-ui/index.html](http://localhost:8080/swagger-ui/index.html)
 - OpenAPI JSON [http://localhost:8080/v3/api-docs](http://localhost:8080/v3/api-docs)
 - Prometheus [http://localhost:9090](http://localhost:9090)

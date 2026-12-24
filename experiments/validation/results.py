@@ -424,6 +424,7 @@ def summarize(path):
 
     summary = {
         "run_id": config["run_id"], "case": config["case"], "strategy": settings["strategy"],
+        "jpeg_read_mode": settings.get("jpeg_read_mode", "BASELINE"),
         "policy": settings["policy"], "profiled": settings["profile"], "classification": classification,
         "dataset_sha256": hashlib.sha256(validator.dataset_path.read_bytes()).hexdigest()
                           if validator.dataset_path.is_file() else None,

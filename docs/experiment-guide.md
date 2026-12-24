@@ -53,6 +53,50 @@ Prometheus는 Docker Desktop의 `host.docker.internal:8080/actuator/prometheus`�
 
 워밍업은 같은 Streaming JVM에서 수행합니다. 전송 및 분석 종료를 기다린 뒤 워밍업 세션을 지우고 활성 세션·Queue·Worker·스풀 잔량을 확인합니다. Mock Vision은 워밍업 기록과 측정 기록을 분리하고 지연 UUID를 정확히 지정하기 위해 본 측정 전에 새 JVM으로 시작합니다. 원본 메트릭의 첫 측정 스냅샷을 기준으로 GC·HTTP 카운터의 차이를 구합니다. JVM 시작 이후 누적 최고값에 워밍업이 포함되므로 집계에는 측정창의 스크레이프 값과 측정창에서 갱신된 최고값을 사용합니다.
 
+## JPEG 요청 수신 방식 비교
+
+Scenario 1의 Bounded Queue에서 Vision 지연 150ms 고부하 조건을 재현해 Queue 진입 전 JPEG 본문 수신 과정의 할당을 비교합니다. 공통 설정은 카메라 Sender 16개와 기존 JFR 프로필을 적용합니다. 세션 5개, Worker·Vision 동시 처리 한도 각 16개, Queue와 Backpressure, JPEG 전체 디코딩 및 검증, Heap 및 안전 중단 기준, 수집 주기는 기존 조건을 따릅니다.
+
+서버 설정 `lab.capture.jpeg-read-mode`와 실험 JSON의 `jpeg_read_mode`는 두 값을 지원합니다.
+
+| 값 | 본문 수신 방식 |
+|---|---|
+| `BASELINE` (기본값) | 기존 `readNBytes(maxJpegBytes + 1)` |
+| `OPTIMIZED` | Servlet이 제공한 `Content-Length`가 유효하면 해당 크기의 배열에 직접 읽고, 길이 미지정 시 기존 제한 읽기를 사용 |
+
+바이트 상한을 넘는 선언과 제한 읽기로 확인한 크기 초과는 기존 `413 JPEG_BYTE_LIMIT`을 사용합니다. 최적화 경로에서 Servlet 스트림이 선언보다 먼저 끝나거나, 상한 이내의 길이 불일치 또는 비정상적인 음수 길이가 확인되면 `400 JPEG_READ_ERROR`를 사용합니다. HTTP 프레이밍은 Servlet 컨테이너가 처리하며, 컨테이너가 먼저 거절한 요청은 컨트롤러까지 도달하지 않습니다. 길이 0인 빈 본문은 기존 JPEG 검증에서 거절됩니다.
+
+새 코드로 빌드한 서버 JAR를 준비하고 모니터링을 시작한 뒤 같은 JAR로 두 모드를 실행합니다.
+
+```sh
+./scripts/experiment.sh 1 --case bounded \
+  --config experiments/scenarios/jpeg-read-150ms-profiled.json \
+  --step-config experiments/scenarios/jpeg-read-baseline.json \
+  --step-config experiments/scenarios/jpeg-read-optimized.json \
+  --repeats 3
+```
+
+명령의 단계 순서에 따라 `bounded-step01`은 `BASELINE`, `bounded-step02`는 `OPTIMIZED`입니다. 실행 순서는 반복마다 회전합니다. 모드는 각 실행의 `config.json`에 `settings.jpeg_read_mode`, `summary.json`에 `jpeg_read_mode`로 기록되고 배치 집계에도 표시됩니다. 이 필드가 없던 기존 Scenario 1 실행은 `BASELINE`으로 읽습니다. 수신 방식 비교는 같은 JAR·데이터셋·프로파일링 조건의 새 실행을 기준으로 삼고, 기존 결과는 당시 설정과 함께 확인합니다.
+
+| 비교 지표 | 확인 위치와 기준 |
+|---|---|
+| JFR 객체 할당 샘플 | `profiling/streaming.jfr`의 `jdk.ObjectAllocationSample`. `StreamingController.readJpeg`·`readExactJpeg` 아래의 배열 할당과 `JpegValidator.validate` 아래의 디코딩 할당 스택을 확인합니다. 샘플 수와 가중치는 추정치입니다. |
+| 최대 Heap 사용량 | `summary.json`의 `peak_heap_bytes_sampled`. 기존 스크레이프 사이의 피크는 누락될 수 있습니다. |
+| GC 횟수 및 Pause Time | `summary.json`의 `gc_count`, `gc_pause_s`. 측정 시작과 마지막 스크레이프 사이의 Micrometer 카운터 차이입니다. |
+| Humongous Allocation 원인 GC | JFR `jdk.GarbageCollection`에서 `cause`가 `G1 Humongous Allocation`인 이벤트의 횟수와 Pause Time을 확인합니다. 이 이벤트는 해당 원인으로 시작한 GC를 집계합니다. |
+| 프레임 처리량 | `summary.json`의 `throughput_fps`. 분석 성공 프레임을 서버 유효 측정 시간으로 나눕니다. |
+| 프레임 처리 지연 P95 | `summary.json`의 `latency.normal.succeeded_server_elapsed_ns.p95`. 서버 접수부터 분석 확정까지의 성공 프레임 지연입니다. |
+| 프레임 실패·유실률 | `summary.json`의 `frame_failure_or_loss_rate`. 실제 생성 프레임 중 성공하지 못한 비율입니다. |
+| Heap 안전 중단 여부 | `execution.json`과 `summary.json`의 `safety_reason`. `HEAP_LIMIT`은 서버, `RUNNER_HEAP_LIMIT`은 실행기가 감지한 Heap 상한입니다. |
+
+```sh
+run_dir='results/runs/<run-id>'
+jfr print --events jdk.ObjectAllocationSample --stack-depth 64 "$run_dir/profiling/streaming.jfr"
+jfr print --events jdk.GarbageCollection "$run_dir/profiling/streaming.jfr"
+```
+
+Heap 안전 중단 실행은 `aggregate.json`의 `individual`에서 확인합니다. 부분 수집 값과 누락된 값은 안전 중단 사유와 함께 해석합니다. 기존 결과를 비교할 때는 저장된 요약과 원본을 읽습니다. 아래 결과 재생성 명령은 지정된 실행의 파생 파일을 갱신합니다.
+
 ## 관측과 통계
 
 Grafana에는 Overview, Queue & Worker, JVM & Resource, Latency & Session, Backpressure & Correctness 영역이 있습니다. Prometheus Histogram P95는 버킷 보간 근사치입니다. 메트릭은 결과·전략·원인 및 `normal/delayed`처럼 종류가 제한된 값으로 구분합니다. 상세 식별자는 CSV와 JSON에 기록합니다.

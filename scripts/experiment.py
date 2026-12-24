@@ -41,7 +41,8 @@ def load_settings(scenario, cases, override):
     catalog = json.loads(PROFILES.read_text())
     if not isinstance(override, dict):
         raise ValueError("Override must be a JSON object")
-    unknown = override.keys() - catalog["defaults"].keys()
+    defaults = catalog["defaults"] | {"jpeg_read_mode": "BASELINE"}
+    unknown = override.keys() - defaults.keys()
     if unknown:
         raise ValueError("Unknown config keys: " + ", ".join(sorted(unknown)))
     selected = catalog["scenarios"][scenario]
@@ -51,7 +52,7 @@ def load_settings(scenario, cases, override):
     for case in cases or selected["cases"]:
         if case not in selected["cases"]:
             raise ValueError(f"Unknown scenario {scenario} case: {case}")
-        config = catalog["defaults"] | selected["settings"] | selected["cases"][case] | override
+        config = defaults | selected["settings"] | selected["cases"][case] | override
         validate_settings(config)
         configured.append((case, config))
     return configured
@@ -84,6 +85,8 @@ def validate_settings(c):
         raise ValueError("Config value exceeds the supported process or resource limit")
     if c["strategy"] not in STRATEGIES or c["policy"] not in POLICIES:
         raise ValueError("Unknown strategy or backpressure policy")
+    if c["jpeg_read_mode"] not in ("BASELINE", "OPTIMIZED"):
+        raise ValueError("jpeg_read_mode must be BASELINE or OPTIMIZED")
     if c["fault"] not in {"none", "http-5xx", "timeout", "response-loss"}:
         raise ValueError("Unknown Vision fault")
     if c["expected"] not in {"complete", "load", "admission", "ack-loss", "response-loss", "http-5xx",
@@ -113,6 +116,7 @@ def enabled(c, key):
 def server_command(c, spool):
     settings = {
         "lab.strategy": c["strategy"], "lab.processing.policy": c["policy"],
+        "lab.capture.jpeg-read-mode": c["jpeg_read_mode"],
         "lab.processing.workers": c["workers"], "lab.processing.queue-capacity": c["queue_capacity"],
         "lab.processing.queue-bytes": c["queue_bytes"], "lab.processing.session-capacity": c["session_capacity"],
         "lab.processing.session-bytes": c["session_bytes"], "lab.processing.session-in-flight": c["session_in_flight"],

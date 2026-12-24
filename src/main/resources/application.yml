@@ -37,6 +37,7 @@ lab:
     max-frames: 1000
     max-jpeg-bytes: 2097152
     max-jpeg-pixels: 2073600
+    jpeg-read-mode: BASELINE
   vision:
     base-url: http://127.0.0.1:8090
     connect-timeout: 1s

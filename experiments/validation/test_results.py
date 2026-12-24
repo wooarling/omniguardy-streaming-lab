@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from experiment import load_settings, prepare_sessions
+from experiment import load_settings, prepare_sessions, server_command
 from experiment_runtime import Child, ExperimentError, remaining
 from results import aggregate, distribution, summarize
 
@@ -77,6 +77,7 @@ class ResultTests(unittest.TestCase):
         summary = self.summarize()
         self.assertTrue(summary["validation_passed"])
         self.assertEqual(summary["classification"], "complete")
+        self.assertEqual(summary["jpeg_read_mode"], "BASELINE")
         self.assertEqual(summary["latency"]["normal"]["server_elapsed_ns"]["p95"], 300)
         self.assertEqual(summary["latency"]["delayed"]["server_elapsed_ns"]["n"], 0)
         self.assertEqual(summary["peak_heap_bytes_sampled"], 52)
@@ -107,6 +108,16 @@ class ResultTests(unittest.TestCase):
             self.assertEqual(combined["results"][0]["latency"]["normal"]["server_elapsed_ns"]["p95"], 10)
             self.assertNotIn("latency", combined["results"][1])
 
+    def test_summary_records_the_configured_jpeg_read_mode(self):
+        config = json.loads((self.path / "config.json").read_text())
+        config["settings"]["jpeg_read_mode"] = "OPTIMIZED"
+        self.json("config.json", config)
+        self.assertEqual(self.summarize()["jpeg_read_mode"], "OPTIMIZED")
+
+        del config["settings"]["jpeg_read_mode"]
+        self.json("config.json", config)
+        self.assertEqual(self.summarize()["jpeg_read_mode"], "BASELINE")
+
     def test_nearest_rank_and_population_stddev(self):
         stats = distribution([4, 1, 3, 2])
         self.assertEqual(stats["median"], 2.5)
@@ -115,6 +126,22 @@ class ResultTests(unittest.TestCase):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_scenario_one_jpeg_comparison_only_changes_read_mode(self):
+        configs = ROOT / "experiments" / "scenarios"
+        common = json.loads((configs / "jpeg-read-150ms-profiled.json").read_text())
+        baseline = json.loads((configs / "jpeg-read-baseline.json").read_text())
+        optimized = json.loads((configs / "jpeg-read-optimized.json").read_text())
+        default = load_settings("1", ["bounded"], common)[0][1]
+        first = load_settings("1", ["bounded"], common | baseline)[0][1]
+        second = load_settings("1", ["bounded"], common | optimized)[0][1]
+        self.assertEqual(default, first)
+        self.assertEqual(second, first | {"jpeg_read_mode": "OPTIMIZED"})
+        self.assertEqual(first["camera_senders"], 16)
+        self.assertEqual(first["vision_delay_ms"], 150)
+        self.assertTrue(first["profile"])
+        self.assertIn("--lab.capture.jpeg-read-mode=BASELINE", server_command(first, Path("spool")))
+        self.assertIn("--lab.capture.jpeg-read-mode=OPTIMIZED", server_command(second, Path("spool")))
+
     def test_configuration_rejects_inconsistent_and_unknown_values(self):
         with self.assertRaisesRegex(ValueError, "Unknown config"):
             load_settings("0", ["smoke"], {"unnamed": True})
@@ -122,6 +149,8 @@ class RunnerTests(unittest.TestCase):
             load_settings("3", ["fair"], {"start_interval_ms": 5})
         with self.assertRaisesRegex(ValueError, "supported"):
             load_settings("0", ["smoke"], {"sessions": 33})
+        with self.assertRaisesRegex(ValueError, "jpeg_read_mode"):
+            load_settings("1", ["bounded"], {"jpeg_read_mode": "FAST"})
 
     def test_assignments_preserve_partial_state_and_received_camera_slot(self):
         with tempfile.TemporaryDirectory() as td:

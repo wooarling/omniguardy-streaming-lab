@@ -18,6 +18,7 @@ import com.omniguardy.streaminglab.monitoring.SessionMetrics;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -175,18 +176,54 @@ public class StreamingController implements StreamingControllerDocs {
     }
 
     private byte[] readJpeg(HttpServletRequest request) {
-        if (request.getContentLengthLong() > limits.maxJpegBytes()) {
+        long contentLength = request.getContentLengthLong();
+        if (contentLength > limits.maxJpegBytes()) {
             throw tooLarge();
         }
         try {
+            if (limits.jpegReadMode() == LabProperties.JpegReadMode.OPTIMIZED && contentLength != -1) {
+                if (contentLength < 0) {
+                    throw readError();
+                }
+                return readExactJpeg(request.getInputStream(), (int) contentLength);
+            }
             byte[] bytes = request.getInputStream().readNBytes(limits.maxJpegBytes() + 1);
             if (bytes.length > limits.maxJpegBytes()) {
                 throw tooLarge();
             }
             return bytes;
         } catch (IOException ex) {
-            throw new LabException(HttpStatus.BAD_REQUEST, "JPEG_READ_ERROR", "Could not read the JPEG body");
+            throw readError();
         }
+    }
+
+    private byte[] readExactJpeg(InputStream body, int length) throws IOException {
+        byte[] jpeg = new byte[length];
+        int offset = 0;
+        while (offset < length) {
+            int count = body.read(jpeg, offset, length - offset);
+            if (count < 0) {
+                throw readError();
+            }
+            if (count == 0) {
+                int value = body.read();
+                if (value < 0) {
+                    throw readError();
+                }
+                jpeg[offset++] = (byte) value;
+            } else {
+                offset += count;
+            }
+        }
+        // ServletInputStream은 현재 요청 본문의 범위까지만 노출한다.
+        if (body.read() != -1) {
+            throw length == limits.maxJpegBytes() ? tooLarge() : readError();
+        }
+        return jpeg;
+    }
+
+    private LabException readError() {
+        return new LabException(HttpStatus.BAD_REQUEST, "JPEG_READ_ERROR", "Could not read the JPEG body");
     }
 
     private LabException tooLarge() {

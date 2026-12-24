@@ -13,8 +13,17 @@ public record LabProperties(String strategy, Capture capture, Vision vision, Ses
         ProcessingProperties.Strategy.parse(strategy);
     }
 
+    public enum JpegReadMode { BASELINE, OPTIMIZED }
+
     public record Capture(int targetFps, Duration captureDuration, int maxFrames,
-                          int maxJpegBytes, long maxJpegPixels) {
+                          int maxJpegBytes, long maxJpegPixels,
+                          @DefaultValue("BASELINE") JpegReadMode jpegReadMode) {
+        public Capture(int targetFps, Duration captureDuration, int maxFrames,
+                       int maxJpegBytes, long maxJpegPixels) {
+            this(targetFps, captureDuration, maxFrames, maxJpegBytes, maxJpegPixels, JpegReadMode.BASELINE);
+        }
+
+        @ConstructorBinding
         public Capture {
             requirePositive(captureDuration);
             if (targetFps < 1 || maxFrames < 1 || maxFrames == Integer.MAX_VALUE || maxJpegBytes < 4 || maxJpegBytes == Integer.MAX_VALUE
